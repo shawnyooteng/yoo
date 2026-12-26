@@ -21,8 +21,9 @@
 //   A股主力净流入分时累计 (大单+超大单)、东财数据中心港股通南向净买入日度、
 //   CFTC COT 非商业净持仓周变化 (美股/美债/黄金/原油/美元指数, 按合约乘数
 //   与现价折算)、DefiLlama 美元稳定币总市值增减 (加密链上美元资金)。
-//   refreshFundFlows 轻量刷新 (页面打开时每分钟轮询 + 10分钟 cron), 合并进
-//   当日快照; 取不到的模块如实标注暂无可靠数据, 不估算冒充。
+//   refreshFundFlows 轻量刷新 (每小时整点 cron + 整点 refreshDaily 同步
+//   抓取, 页面打开时只取本小时那份), 合并进当日快照; 取不到的模块
+//   如实标注暂无可靠数据, 不估算冒充。
 //
 // A refresh assembles one payload and stores it as that day's snapshot via
 // refreshData, so a failed fetch keeps the previous issue on screen.
@@ -431,7 +432,7 @@ export const Actions = {
 
   refreshFundFlows: defineAction({
     description:
-      "Fetches the latest major fund inflows/outflows for every module (A-share main-force net flow, southbound net buying, CFTC speculative positioning, stablecoin supply change), merges them into today's issue, and returns them for the live fund-flow monitor.",
+      "Fetches the latest major fund inflows/outflows for every module (A-share main-force net flow, southbound net buying, CFTC speculative positioning, stablecoin supply change), merges them into today's issue, and returns them; refreshes once per hour on the hour unless forced.",
     request: z.object({ force: z.boolean().optional() }),
     response: z.object({ fundFlows: fundFlowsSchema }),
     async handler(ctx, args) {
@@ -789,10 +790,13 @@ function flowPrices(qs: {
 }
 
 /**
- * Lightweight live refresh behind the fund-flow monitor: the page polls
- * it every minute while open and a 10-minute cron keeps the stored
- * snapshot current between hourly issues. A snapshot younger than five
- * minutes is returned as-is so polling never hammers the sources.
+ * Hourly refresh behind the fund-flow monitor: an on-the-hour cron (and
+ * the hourly refreshDaily) fetches once per hour, and the open page only
+ * syncs after the next hour boundary. Within the same Shanghai hour the
+ * stored snapshot is returned as-is, so opening the page never triggers
+ * an extra fetch; the first caller of a new hour (cron, or the page if
+ * the cron has not landed yet) performs that hour's single fetch.
+ * `force` is the manual 「立即刷新资金」 button and always refetches.
  */
 async function refreshFundFlows(
   ctx: Ctx,
@@ -801,10 +805,13 @@ async function refreshFundFlows(
   const dateKey = shanghaiDateKey(new Date());
   const prev = await loadSnapshot(ctx, dateKey);
   const prevFlows = prev?.fundFlows ?? { fetchedAt: null, items: [] };
+  // Asia/Shanghai is UTC+8 with no DST, so Shanghai hour boundaries fall
+  // on UTC hour boundaries.
+  const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
   if (
     !force &&
     prevFlows.fetchedAt &&
-    Date.now() - new Date(prevFlows.fetchedAt).getTime() < 5 * 60 * 1000
+    new Date(prevFlows.fetchedAt).getTime() >= hourStart
   ) {
     return prevFlows;
   }
