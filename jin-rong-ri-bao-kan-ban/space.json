@@ -1,0 +1,13 @@
+{
+  "description": "A daily global finance dashboard covering A-shares, Hong Kong stocks, cryptocurrency, government bonds and gold, with major events and market signals.",
+  "entry": "client/dist/index.html",
+  "name": "金融日报看板",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "jin-rong-ri-bao-kan-ban",
+  "targets": [
+    "mobile",
+    "desktop",
+    "widget"
+  ]
+}

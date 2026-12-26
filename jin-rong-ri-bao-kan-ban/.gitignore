@@ -1,0 +1,27 @@
+# dependencies and caches
+node_modules/
+.bun-cache/
+
+# build output
+dist/
+.space-build/
+.space-build-cloudflare/
+.space-build-cvm/
+*.tsbuildinfo
+*.tsbuildinfo.*
+
+# Muse runtime state and local data (never commit)
+.harness/
+audits/
+app.db
+app.db-shm
+app.db-wal
+blobs/
+icon.webp
+.xmds-icon
+
+# secrets and local env
+.env
+.env.*
+*.pem
+*.key
