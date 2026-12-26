@@ -8,14 +8,16 @@ type Payload = NonNullable<Daily["snapshot"]>["payload"];
 type Quote = Payload["aShares"][number];
 type FundFlowItem = Payload["fundFlows"]["items"][number];
 
-// 美股优先：导航与正文模块都以美股为先，A股/港股保留但靠后。
+// 全站固定顺序：美股 → 黄金 → 美债 → 白银 → 其他（加密货币/A股/港股/
+// 其他市场）。导航、正文模块、速览、资金动向、昨日总结、事件信号一致。
 const SECTIONS = [
   { id: "fund-flows", label: "资金动向" },
   { id: "prev-day", label: "昨日总结" },
   { id: "events", label: "重大事件" },
   { id: "us", label: "美股" },
-  { id: "bonds", label: "国债与利率" },
   { id: "gold", label: "黄金" },
+  { id: "bonds", label: "美债" },
+  { id: "silver", label: "白银" },
   { id: "crypto", label: "加密货币" },
   { id: "a-shares", label: "A股" },
   { id: "hk", label: "港股" },
@@ -23,17 +25,40 @@ const SECTIONS = [
   { id: "archive", label: "往期日报" },
 ] as const;
 
-/** 美股相关性打分：事件/信号排序时美股优先，标题命中权重更高。 */
-const US_KEYWORDS =
-  /美股|标普|纳斯达克|纳指|道琼斯|道指|美联储|鲍威尔|华尔街|罗素|VIX|美债|美国|Fed|S&P|非农|CPI|PCE/i;
-function usRelevance(title: string, detail = ""): number {
-  return (US_KEYWORDS.test(title) ? 2 : 0) + (US_KEYWORDS.test(detail) ? 1 : 0);
+/**
+ * 事件/信号类别排序：美股(0) → 黄金(1) → 美债(2) → 白银(3) →
+ * 加密货币(4) → A股(5) → 港股(6) → 其他(7)。「美国国债」不能被
+ * 美股类截走，故美股类只认美国股市/经济等说法。
+ */
+const CATEGORY_PATTERNS: Array<[number, RegExp]> = [
+  [0, /美股|标普|纳斯达克|纳指|道琼斯|道指|美联储|鲍威尔|华尔街|罗素|VIX|美国股市|美国经济|美国通胀|Fed|S&P|非农|CPI|PCE/i],
+  [1, /黄金|金价|伦敦金|沪金/],
+  [2, /美债|国债|收益率|债市|利率决议/],
+  [3, /白银|银价|伦敦银|沪银|金银比/],
+  [4, /比特币|以太坊|加密货币|稳定币|BTC|ETH/i],
+  [5, /A股|上证|深证|创业板|沪深300|科创|北证/],
+  [6, /港股|恒生|南向/],
+  [7, /美元指数|原油|油价|汇率/],
+];
+function categoryRank(text: string): number {
+  // 按文本中最先提到的类别归类：白银信号里提到黄金、黄金信号里提到
+  // 美债，都不应改变它本身的类别；同位置命中时按固定顺序优先。
+  let bestRank = 7;
+  let bestIndex = Number.POSITIVE_INFINITY;
+  for (const [rank, pattern] of CATEGORY_PATTERNS) {
+    const m = pattern.exec(text);
+    if (m && m.index < bestIndex) {
+      bestIndex = m.index;
+      bestRank = rank;
+    }
+  }
+  return bestRank;
 }
-/** 稳定排序：美股相关靠前，其余保持原有相对顺序。 */
-function usFirst<T>(items: T[], score: (item: T) => number): T[] {
+/** 稳定排序：按固定类别顺序，其余保持原有相对顺序。 */
+function orderedByCategory<T>(items: T[], text: (item: T) => string): T[] {
   return items
-    .map((item, i) => ({ item, i, s: score(item) }))
-    .sort((a, b) => b.s - a.s || a.i - b.i)
+    .map((item, i) => ({ item, i, s: categoryRank(text(item)) }))
+    .sort((a, b) => a.s - b.s || a.i - b.i)
     .map((x) => x.item);
 }
 
@@ -77,7 +102,11 @@ export function App() {
     const predatesHour =
       fetchedAt !== undefined &&
       new Date(fetchedAt).getTime() < hourStart;
-    if (!latest || latest < data.todayKey || predatesHour) {
+    // 白银模块上线前的当日快照没有白银数据，补跑一次补齐。
+    const silverMissing =
+      data.snapshot?.dateKey === data.todayKey &&
+      data.snapshot.payload.silver.length === 0;
+    if (!latest || latest < data.todayKey || predatesHour || silverMissing) {
       autoHour.current = hourStart;
       refresh.mutate();
     }
@@ -97,11 +126,12 @@ export function App() {
   const selectedQuote =
     payload && selectedKey
       ? ([
+          ...usQuotes,
+          ...payload.gold,
+          ...payload.silver,
+          ...payload.crypto,
           ...payload.aShares,
           ...payload.hk,
-          ...usQuotes,
-          ...payload.crypto,
-          ...payload.gold,
           ...otherQuotes,
         ].find((q) => q.key === selectedKey) ?? null)
       : null;
@@ -155,7 +185,7 @@ export function App() {
               <h1 className="font-serif-cn text-2xl font-semibold">今日日报准备中</h1>
               <p className="mt-2 text-sm text-[var(--on-ink-dim)]">
                 {refresh.isPending || daily.isPending
-                  ? "正在抓取美股、国债、黄金、加密货币、A股与港股行情，并整理重大事件，通常需要一分钟左右。"
+                  ? "正在按美股、黄金、美债、白银、其他的顺序抓取行情，并整理重大事件，通常需要一分钟左右。"
                   : "还没有日报数据，将在整点自动生成今天这一期。"}
               </p>
             </div>
@@ -207,14 +237,23 @@ export function App() {
               flowItems={flowsFor("us")}
               onSelect={setSelectedQuote}
             />
-            <BondsSection payload={payload} flowItems={flowsFor("bonds")} onOpen={() => setBondsOpen(true)} />
             <QuoteSection
               id="gold"
               title="黄金"
               subtitle="伦敦金 · COMEX 期货 · 沪金 Au99.99"
               quotes={payload.gold}
               flowItems={flowsFor("gold")}
-              gold
+              metal
+              onSelect={setSelectedQuote}
+            />
+            <BondsSection payload={payload} flowItems={flowsFor("bonds")} onOpen={() => setBondsOpen(true)} />
+            <QuoteSection
+              id="silver"
+              title="白银"
+              subtitle="伦敦银 · COMEX 期货 · 沪银连续 · 上海银 Ag(T+D) · 金银比"
+              quotes={payload.silver}
+              flowItems={flowsFor("silver")}
+              metal
               onSelect={setSelectedQuote}
             />
             <QuoteSection
@@ -260,9 +299,9 @@ export function App() {
             />
             <footer className="mt-10 border-t border-[var(--border)] pt-4 text-xs leading-relaxed text-[var(--dim)]">
               <p>
-                行情来源：新浪财经（A股/港股/美股指数/黄金/原油/汇率）、加密货币交易所行情、美联储
+                行情来源（按美股、黄金、美债、白银、其他顺序）：新浪财经（美股指数/黄金/白银/原油/汇率/A股/港股，金银比为伦敦金÷伦敦银计算值）、加密货币交易所行情、美联储
                 FRED（美债收益率，有数日滞后，见标注日期）；走势曲线含分时、小时线、开盘/上市以来日线与月线（分时与小时线为数据源公开可得的最长范围，起止日期见详情；新浪/腾讯分钟线与日K/月K、FRED
-                序列、Coinbase K线，来源见详情；个别指标无可靠长周期来源时如实注明），点击卡片查看走势与概率预测，曲线可拖动平移、滚轮或双指缩放，悬停查看每个点的数值。重大事件优先取自彭博社、华尔街日报、路透、金融时报、CNBC、财新、第一财经等主流财经媒体，取不到原文时采用其他可核实来源并标注实际出处，每条附来源链接。每项行情标注自身数据日期，休市期间保持最近交易日数值不变。全看板每小时整点自动更新一次。重大资金动向与每模块主力资金走向：A股为东方财富主力净流入（沪深两市大单+超大单净额）分时累计——数据商按单笔金额估算、非交易所官方数据，拆单会影响统计，仅供方向参考，港股为港股通南向净买入日度数据，美股/国债/黄金/原油/美元指数为 CFTC COT 非商业净持仓周变化按合约乘数与现价折算（周度口径，非日度净流入），加密货币为 DefiLlama 美元稳定币总市值增减；各模块标注口径与来源，取不到可靠数据的如实注明、不估算。重大资金动向每小时整点更新一次（页面打开时整点后自动同步），新出现重大异动会横幅提醒。
+                序列、Coinbase K线，来源见详情；个别指标无可靠长周期来源时如实注明），点击卡片查看走势与概率预测，曲线可拖动平移、滚轮或双指缩放，悬停查看每个点的数值。重大事件优先取自彭博社、华尔街日报、路透、金融时报、CNBC、财新、第一财经等主流财经媒体，取不到原文时采用其他可核实来源并标注实际出处，每条附来源链接。每项行情标注自身数据日期，休市期间保持最近交易日数值不变。全看板每小时整点自动更新一次。重大资金动向与每模块主力资金走向：A股为东方财富主力净流入（沪深两市大单+超大单净额）分时累计——数据商按单笔金额估算、非交易所官方数据，拆单会影响统计，仅供方向参考，港股为港股通南向净买入日度数据，美股/黄金/美债/白银/原油/美元指数为 CFTC COT 非商业净持仓周变化按合约乘数与现价折算（周度口径，非日度净流入），加密货币为 DefiLlama 美元稳定币总市值增减；各模块标注口径与来源，取不到可靠数据的如实注明、不估算。重大资金动向每小时整点更新一次（页面打开时整点后自动同步），新出现重大异动会横幅提醒。
               </p>
               {payload.notes.map((n) => (
                 <p key={n} className="mt-1">
@@ -303,7 +342,7 @@ function TickerStrip({
   const usQuote = (key: string) =>
     payload.us.find((q) => q.key === key) ??
     payload.others.find((q) => q.key === key);
-  // 顶部速览美股优先：标普/纳指/道指打头，A股/港股不在速览占位。
+  // 顶部速览固定顺序：美股（标普/纳指）→ 黄金 → 美债 → 白银 → 其他（比特币）。
   const items: Array<{
     label: string;
     value: string;
@@ -314,8 +353,6 @@ function TickerStrip({
   }> = [
     stripItem("标普500", usQuote("gb_inx") ?? payload.us[0]),
     stripItem("纳斯达克综合", usQuote("gb_ixic")),
-    stripItem("道琼斯工业", usQuote("gb_dji")),
-    stripItem("比特币", payload.crypto[0]),
     stripItem("伦敦金", payload.gold[0]),
     {
       label: "美债10年期",
@@ -331,6 +368,8 @@ function TickerStrip({
         .join(" · "),
       bonds: true,
     },
+    stripItem("伦敦银", payload.silver[0]),
+    stripItem("比特币", payload.crypto[0]),
   ];
   return (
     <div className="mt-4 grid grid-cols-6 gap-2 border-t border-white/15 pt-4 max-[560px]:grid-cols-3">
@@ -397,12 +436,13 @@ function SectionShell({
 // ---------- 重大资金入场/撤出 + 每模块主力资金走向 ----------
 
 const FLOW_MODULE_LABELS: Record<FundFlowItem["module"], string> = {
+  us: "美股",
+  gold: "黄金",
+  bonds: "美债与利率",
+  silver: "白银",
+  crypto: "加密货币",
   aShares: "A股",
   hk: "港股",
-  us: "美股",
-  crypto: "加密货币",
-  bonds: "国债与利率",
-  gold: "黄金",
   others: "其他市场",
 };
 
@@ -429,6 +469,8 @@ function flowExplainer(item: FundFlowItem): string {
       return "两市主力资金＝沪市＋深市超大单与大单的买入减卖出净额：正数是大资金净买入，负数是净卖出。它是数据商按单笔成交金额划分估算的，不是交易所官方数据；大资金把大单拆小会影响统计，只能看方向参考，不能当精确账目。";
     case "hk-south":
       return "南向资金＝内地资金经港股通（沪＋深）净买入港股的金额，为互联互通日度披露口径，收盘后更新，盘中不披露。";
+    case "silver-cot":
+      return "这是机构（非商业）在 COMEX 白银期货的净持仓一周变化，按每手 5000 盎司与现价折算，反映机构方向偏好，不是当天真金白银的流入流出；白银 ETF 持仓无稳定免费公开源，不在此估算。";
     case "crypto-stable":
       return "稳定币总市值增加≈有美元资金增发入场、减少≈赎回撤出，是链上资金进出的近似指标，不是某个交易所的净流入。";
     default:
@@ -619,16 +661,17 @@ function FundFlowSection({
   isToday: boolean;
 }) {
   const items = fundFlows?.items ?? [];
-  // 美股优先：异动卡先美股、再美债/黄金/加密，A股/港股靠后；同组内
-  // 重大在前、金额大在前。
+  // 固定顺序：美股 → 黄金 → 美债 → 白银 → 加密货币 → A股 → 港股 → 其他；
+  // 同组内重大在前、金额大在前。
   const moduleRank: Record<FundFlowItem["module"], number> = {
     us: 0,
-    bonds: 1,
-    gold: 2,
-    crypto: 3,
-    others: 4,
+    gold: 1,
+    bonds: 2,
+    silver: 3,
+    crypto: 4,
     aShares: 5,
     hk: 6,
+    others: 7,
   };
   const alerts = items
     .filter((i) => i.level === "major" || i.level === "notable")
@@ -714,9 +757,9 @@ function FundFlowSection({
         </p>
       ) : alerts.length === 0 ? (
         <p className="rounded-[var(--radius)] bg-[var(--surface)] p-4 text-sm leading-relaxed text-[var(--dim)]">
-          当前暂无达到重大阈值的资金入场或撤出（美股等机构持仓周变化折算
-          30–80亿美元、稳定币近7日增减 10亿美元、A股两市主力净额
-          300亿元、南向净买入 50亿港元为重大线，口径见各模块）。各模块主力资金走向见下方各板块顶部。
+          当前暂无达到重大阈值的资金入场或撤出（机构持仓周变化折算重大线：
+          美股 40–60亿、黄金 30亿、美债 80亿、白银 10亿美元；稳定币近7日增减
+          10亿美元、A股两市主力净额 300亿元、南向净买入 50亿港元，口径见各模块）。各模块主力资金走向见下方各板块顶部。
         </p>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -809,17 +852,10 @@ function derivePrevSummary(prev: Payload): PrevSummary {
       : prev.others.filter((q) =>
           ["gb_inx", "gb_dji", "gb_ixic"].includes(q.key),
         );
+  // 固定顺序：美股 → 黄金 → 美债 → 白银 → 加密货币 → A股 → 港股。
   for (const g of [
     group("美股", usQuotes, ["gb_inx", "gb_ixic", "gb_dji"]),
     group("黄金", prev.gold, ["hf_XAU"]),
-    group("加密货币", prev.crypto, prev.crypto.slice(0, 2).map((q) => q.key)),
-    group("A股", prev.aShares, [
-      "s_sh000001",
-      "s_sz399001",
-      "s_sz399006",
-      "s_sh000300",
-    ]),
-    group("港股", prev.hk, ["rt_hkHSI", "rt_hkHSTECH"]),
   ]) {
     if (g) markets.push(g);
   }
@@ -838,15 +874,28 @@ function derivePrevSummary(prev: Payload): PrevSummary {
   ].filter(Boolean);
   if (bondParts.length) {
     markets.push({
-      label: "国债与利率",
+      label: "美债与利率",
       detail:
         bondParts.join(" · ") +
         (us10y?.asOf ? `（美债数据 ${us10y.asOf.slice(5).replace("-", "月")}日）` : ""),
       pct: null,
     });
   }
+  for (const g of [
+    group("白银", prev.silver, ["hf_XAG", "gs_ratio"]),
+    group("加密货币", prev.crypto, prev.crypto.slice(0, 2).map((q) => q.key)),
+    group("A股", prev.aShares, [
+      "s_sh000001",
+      "s_sz399001",
+      "s_sz399006",
+      "s_sh000300",
+    ]),
+    group("港股", prev.hk, ["rt_hkHSI", "rt_hkHSTECH"]),
+  ]) {
+    if (g) markets.push(g);
+  }
   const flowModuleRank: Record<FundFlowItem["module"], number> = {
-    us: 0, bonds: 1, gold: 2, crypto: 3, others: 4, aShares: 5, hk: 6,
+    us: 0, gold: 1, bonds: 2, silver: 3, crypto: 4, aShares: 5, hk: 6, others: 7,
   };
   const flowItems = prev.fundFlows.items
     .filter((i) => i.netAmount !== null)
@@ -854,7 +903,7 @@ function derivePrevSummary(prev: Payload): PrevSummary {
   return {
     dateKey: prev.dateKey,
     markets,
-    events: usFirst(prev.events, (e) => usRelevance(e.title, e.detail))
+    events: orderedByCategory(prev.events, (e) => `${e.title} ${e.detail}`)
       .slice(0, 5)
       .map((e) => ({ title: e.title, sourceName: e.sourceName })),
     flows:
@@ -865,7 +914,7 @@ function derivePrevSummary(prev: Payload): PrevSummary {
             up: i.netAmount === null ? null : i.netAmount >= 0,
           }))
         : [{ label: "资金流向", detail: "该期未记录资金流向数据。", up: null }],
-    signals: usFirst(prev.signals, (x) => usRelevance(x)).slice(0, 4),
+    signals: orderedByCategory(prev.signals, (x) => x).slice(0, 4),
   };
 }
 
@@ -898,29 +947,32 @@ function PrevDaySummarySection({
         }
       : null;
   const rawSummary = stored ?? derived ?? selfDerived;
+  // 固定顺序：美股 → 黄金 → 美债 → 白银 → 加密货币 → A股 → 港股 → 其他。
+  // 旧期存量总结的「国债与利率」标签与新「美债与利率」同级。
   const marketRank: Record<string, number> = {
-    美股: 0, 国债与利率: 1, 黄金: 2, 加密货币: 3, A股: 4, 港股: 5,
+    美股: 0, 黄金: 1, 美债与利率: 2, 国债与利率: 2, 白银: 3, 加密货币: 4, A股: 5, 港股: 6,
   };
   const flowLabelRank = (label: string) =>
     /标普|纳斯达克/.test(label) ? 0
-    : /美债/.test(label) ? 1
-    : /黄金/.test(label) ? 2
-    : /稳定币/.test(label) ? 3
-    : /原油|美元指数/.test(label) ? 4
+    : /黄金/.test(label) ? 1
+    : /美债/.test(label) ? 2
+    : /白银/.test(label) ? 3
+    : /稳定币/.test(label) ? 4
     : /两市/.test(label) ? 5
     : /南向/.test(label) ? 6
-    : 7;
+    : /原油|美元指数/.test(label) ? 7
+    : 8;
   const summary = rawSummary
     ? {
         ...rawSummary,
         markets: [...rawSummary.markets].sort(
           (a, b) => (marketRank[a.label] ?? 9) - (marketRank[b.label] ?? 9),
         ),
-        events: usFirst(rawSummary.events, (e) => usRelevance(e.title)),
+        events: orderedByCategory(rawSummary.events, (e) => e.title),
         flows: [...rawSummary.flows].sort(
           (a, b) => flowLabelRank(a.label) - flowLabelRank(b.label),
         ),
-        signals: usFirst(rawSummary.signals, (x) => usRelevance(x)),
+        signals: orderedByCategory(rawSummary.signals, (x) => x),
       }
     : null;
   const isYesterday =
@@ -1036,7 +1088,7 @@ function EventsSection({ payload }: { payload: Payload }) {
       ) : (
         <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
           <ol className="space-y-4">
-            {usFirst(payload.events, (e) => usRelevance(e.title, e.detail)).map((e, i) => (
+            {orderedByCategory(payload.events, (e) => `${e.title} ${e.detail}`).map((e, i) => (
               <li key={`${e.title}-${i}`} className="flex gap-3">
                 <span className="tnum mt-0.5 text-sm font-semibold text-[var(--dim)]">
                   {String(i + 1).padStart(2, "0")}
@@ -1071,7 +1123,7 @@ function EventsSection({ payload }: { payload: Payload }) {
               <>
                 <h3 className="text-sm font-semibold">市场信号</h3>
                 <ul className="mt-2 space-y-2">
-                  {usFirst(payload.signals, (x) => usRelevance(x)).map((s) => (
+                  {orderedByCategory(payload.signals, (x) => x).map((s) => (
                     <li
                       key={s}
                       className="rounded-[var(--radius)] bg-[var(--surface)] p-3 text-sm leading-relaxed"
@@ -1103,7 +1155,7 @@ function QuoteSection({
   subtitle,
   quotes,
   flowItems,
-  gold = false,
+  metal = false,
   onSelect,
 }: {
   id: string;
@@ -1111,7 +1163,7 @@ function QuoteSection({
   subtitle: string;
   quotes: Quote[];
   flowItems: FundFlowItem[];
-  gold?: boolean;
+  metal?: boolean;
   onSelect: (q: Quote) => void;
 }) {
   return (
@@ -1138,7 +1190,7 @@ function QuoteSection({
                 />
                 <div className="flex items-start justify-between gap-2">
                   <h3
-                    className={`text-sm font-medium ${gold ? "text-[var(--gold)]" : ""}`}
+                    className={`text-sm font-medium ${metal ? "text-[var(--gold)]" : ""}`}
                   >
                     {q.name}
                   </h3>
@@ -1222,7 +1274,7 @@ function BondsSection({ payload, flowItems, onOpen }: { payload: Payload; flowIt
   return (
     <SectionShell
       id="bonds"
-      title="国债与利率"
+      title="美债与利率"
       subtitle="美国国债收益率曲线 · 中国10年期"
     >
       <FundFlowStrip items={flowItems} />

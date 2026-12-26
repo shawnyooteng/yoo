@@ -29,11 +29,15 @@ export function Widget() {
     payload.us.find((q) => q.key === "gb_ixic") ??
     payload.others.find((q) => q.key === "gb_ixic");
 
+  // 固定顺序：美股 → 黄金 → 美债 → 白银 → 其他。
+  const moduleRank: Record<string, number> = {
+    us: 0, gold: 1, bonds: 2, silver: 3, crypto: 4, aShares: 5, hk: 6, others: 7,
+  };
   const majorFlow = (payload.fundFlows?.items ?? [])
     .filter((i) => i.level === "major" && i.netAmount !== null)
     .sort(
       (a, b) =>
-        (a.module === "us" ? 0 : 1) - (b.module === "us" ? 0 : 1) ||
+        (moduleRank[a.module] ?? 8) - (moduleRank[b.module] ?? 8) ||
         Math.abs(b.netAmount ?? 0) - Math.abs(a.netAmount ?? 0),
     )[0];
   const flowWord = (i: NonNullable<typeof majorFlow>) =>
@@ -72,6 +76,11 @@ export function Widget() {
       detail: `${price(nasdaq?.price)} ${pct(nasdaq?.changePct)}`,
     },
     {
+      id: "gold",
+      title: "伦敦金",
+      detail: `${price(payload.gold[0]?.price)} ${pct(payload.gold[0]?.changePct)}`,
+    },
+    {
       id: "us10y",
       title: "美债10年期",
       detail:
@@ -80,19 +89,14 @@ export function Widget() {
           : "—",
     },
     {
+      id: "silver",
+      title: "伦敦银",
+      detail: `${price(payload.silver[0]?.price)} ${pct(payload.silver[0]?.changePct)}`,
+    },
+    {
       id: "btc",
       title: "比特币",
       detail: `${price(payload.crypto[0]?.price)} ${pct(payload.crypto[0]?.changePct)}`,
-    },
-    {
-      id: "gold",
-      title: "伦敦金",
-      detail: `${price(payload.gold[0]?.price)} ${pct(payload.gold[0]?.changePct)}`,
-    },
-    {
-      id: "sse",
-      title: "上证指数",
-      detail: `${price(payload.aShares[0]?.price)} ${pct(payload.aShares[0]?.changePct)}`,
     },
   ];
 

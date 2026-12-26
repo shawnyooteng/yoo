@@ -1,7 +1,9 @@
 // 金融日报看板 actions.
 //
 // Data sources (all probed live at build time, see DATA-PLAN.md):
-// - 新浪财经 hq.sinajs.cn: A股/港股指数、伦敦金、COMEX金、沪金、原油、美股指数、汇率 (GBK)
+// - 新浪财经 hq.sinajs.cn: 美股指数、伦敦金/COMEX金/沪金、伦敦银/COMEX银/沪银连续/
+//   上海银Ag(T+D)、A股/港股指数、原油、汇率 (GBK)；金银比=伦敦金÷伦敦银计算值
+// - 全站顺序固定：美股 → 黄金 → 美债（国债与利率）→ 白银 → 其他（加密货币/A股/港股/其他市场）
 // - 日K历史 (近90个交易日, 点击卡片看走势): 新浪 A股/美股/全球期货 K线、
 //   腾讯港股 K线、FRED VIXCLS/DEXCHUS、加密货币 history
 // - 长周期 (getLongHistory, 点开详情时按需抓取): 日线/月线回溯开盘/上市
@@ -19,7 +21,7 @@
 // - ctx.tool.web_search + ctx.inference.complete: 重大事件、信号、中国10年期国债、一句话总览
 // - 重大资金入场/撤出 (fundFlows, 每模块主力资金走向): 东方财富 push2delay
 //   A股主力净流入分时累计 (大单+超大单)、东财数据中心港股通南向净买入日度、
-//   CFTC COT 非商业净持仓周变化 (美股/美债/黄金/原油/美元指数, 按合约乘数
+//   CFTC COT 非商业净持仓周变化 (美股/黄金/美债/白银/原油/美元指数, 按合约乘数
 //   与现价折算)、DefiLlama 美元稳定币总市值增减 (加密链上美元资金)。
 //   refreshFundFlows 轻量刷新 (每小时整点 cron + 整点 refreshDaily 同步
 //   抓取, 页面打开时只取本小时那份), 合并进当日快照; 取不到的模块
@@ -92,7 +94,7 @@ const bondPointSchema = z.object({
  * reliable figure this round; `note` then says so honestly.
  */
 const fundFlowItemSchema = z.object({
-  module: z.enum(["aShares", "hk", "us", "crypto", "bonds", "gold", "others"]),
+  module: z.enum(["us", "gold", "bonds", "silver", "crypto", "aShares", "hk", "others"]),
   key: z.string(),
   label: z.string(),
   kind: z.enum(["netflow", "position", "stablecoin"]),
@@ -145,13 +147,40 @@ const prevDaySummarySchema = z.object({
 });
 export type PrevDaySummary = z.infer<typeof prevDaySummarySchema>;
 
-/** 美股优先稳定排序：美股/美联储/美债相关靠前，其余保持原顺序。 */
-const US_TEXT_KEYWORDS =
-  /美股|标普|纳斯达克|纳指|道琼斯|道指|美联储|鲍威尔|华尔街|罗素|VIX|美债|美国|Fed|S&P|非农|CPI|PCE/i;
-function usFirstByText<T>(items: T[], text: (item: T) => string): T[] {
+/**
+ * 全站固定顺序：美股 → 黄金 → 美债 → 白银 → 其他（加密货币/A股/港股/
+ * 其他市场）。事件/信号按文本命中的类别稳定排序，同类保持原顺序。
+ * 注意「美国国债」不能被美股类截走，故美股类只认美国股市/经济等说法，
+ * 美债单独成类排在黄金之后、白银之前。
+ */
+const CATEGORY_PATTERNS: Array<[number, RegExp]> = [
+  [0, /美股|标普|纳斯达克|纳指|道琼斯|道指|美联储|鲍威尔|华尔街|罗素|VIX|美国股市|美国经济|美国通胀|Fed|S&P|非农|CPI|PCE/i],
+  [1, /黄金|金价|伦敦金|沪金/],
+  [2, /美债|国债|收益率|债市|利率决议/],
+  [3, /白银|银价|伦敦银|沪银|金银比/],
+  [4, /比特币|以太坊|加密货币|稳定币|BTC|ETH/i],
+  [5, /A股|上证|深证|创业板|沪深300|科创|北证/],
+  [6, /港股|恒生|南向/],
+  [7, /美元指数|原油|油价|汇率/],
+];
+function categoryRank(text: string): number {
+  // 按文本中最先提到的类别归类：白银信号里提到黄金、黄金信号里提到
+  // 美债，都不应改变它本身的类别；同位置命中时按固定顺序优先。
+  let bestRank = 7;
+  let bestIndex = Number.POSITIVE_INFINITY;
+  for (const [rank, pattern] of CATEGORY_PATTERNS) {
+    const m = pattern.exec(text);
+    if (m && m.index < bestIndex) {
+      bestIndex = m.index;
+      bestRank = rank;
+    }
+  }
+  return bestRank;
+}
+function orderedByCategory<T>(items: T[], text: (item: T) => string): T[] {
   return items
-    .map((item, i) => ({ item, i, s: US_TEXT_KEYWORDS.test(text(item)) ? 1 : 0 }))
-    .sort((a, b) => b.s - a.s || a.i - b.i)
+    .map((item, i) => ({ item, i, s: categoryRank(text(item)) }))
+    .sort((a, b) => a.s - b.s || a.i - b.i)
     .map((x) => x.item);
 }
 
@@ -189,7 +218,7 @@ function summarizePrevDay(prev: DailyPayload): PrevDaySummary {
       pct: picked[0]?.changePct ?? null,
     };
   };
-  // 美股优先：昨日总结主要市场以美股打头，A股/港股靠后。
+  // 固定顺序：美股 → 黄金 → 美债 → 白银 → 加密货币 → A股 → 港股。
   const markets: PrevDaySummary["markets"] = [];
   const usQuotes =
     prev.us.length > 0
@@ -199,6 +228,8 @@ function summarizePrevDay(prev: DailyPayload): PrevDaySummary {
         );
   const us = group("美股", usQuotes, ["gb_inx", "gb_ixic", "gb_dji"]);
   if (us) markets.push(us);
+  const gold = group("黄金", prev.gold, ["hf_XAU"]);
+  if (gold) markets.push(gold);
   const us10y = prev.bonds.us.find((b) => b.tenor === "10年期");
   const bondParts = [
     us10y?.yieldPct != null
@@ -214,15 +245,15 @@ function summarizePrevDay(prev: DailyPayload): PrevDaySummary {
   ].filter(Boolean);
   if (bondParts.length > 0) {
     markets.push({
-      label: "国债与利率",
+      label: "美债与利率",
       detail:
         bondParts.join(" · ") +
         (us10y?.asOf ? `（美债数据 ${us10y.asOf.slice(5).replace("-", "月")}日）` : ""),
       pct: null,
     });
   }
-  const gold = group("黄金", prev.gold, ["hf_XAU"]);
-  if (gold) markets.push(gold);
+  const silver = group("白银", prev.silver, ["hf_XAG", "gs_ratio"]);
+  if (silver) markets.push(silver);
   const crypto = group("加密货币", prev.crypto, prev.crypto.slice(0, 2).map((q) => q.key));
   if (crypto) markets.push(crypto);
   const a = group("A股", prev.aShares, [
@@ -259,7 +290,7 @@ function summarizePrevDay(prev: DailyPayload): PrevDaySummary {
       : `${v.toFixed(1)} ${cur}`;
   };
   const flowModuleRank: Record<FundFlowItem["module"], number> = {
-    us: 0, bonds: 1, gold: 2, crypto: 3, others: 4, aShares: 5, hk: 6,
+    us: 0, gold: 1, bonds: 2, silver: 3, crypto: 4, aShares: 5, hk: 6, others: 7,
   };
   const flowItems = prev.fundFlows.items
     .filter((i) => i.netAmount !== null)
@@ -282,11 +313,11 @@ function summarizePrevDay(prev: DailyPayload): PrevDaySummary {
   return {
     dateKey: prev.dateKey,
     markets,
-    events: usFirstByText(prev.events, (e) => `${e.title} ${e.detail}`)
+    events: orderedByCategory(prev.events, (e) => `${e.title} ${e.detail}`)
       .slice(0, 5)
       .map((e) => ({ title: e.title, sourceName: e.sourceName })),
     flows,
-    signals: usFirstByText(prev.signals, (x) => x).slice(0, 4),
+    signals: orderedByCategory(prev.signals, (x) => x).slice(0, 4),
   };
 }
 
@@ -331,6 +362,8 @@ const payloadSchema = z.object({
   us: z.array(quoteSchema).default([]),
   crypto: z.array(quoteSchema),
   gold: z.array(quoteSchema),
+  // 白银模块（2026-12-26 新增）；旧期快照无此字段，默认空数组。
+  silver: z.array(quoteSchema).default([]),
   others: z.array(quoteSchema),
   bonds: z.object({
     us: z.array(bondPointSchema),
@@ -420,7 +453,7 @@ export const Actions = {
 
   refreshDaily: defineAction({
     description:
-      "Fetches the latest US, bond, gold, crypto, A-share and Hong Kong data plus major market events, and saves today's issue of the finance daily; fetches at most once per hour, on the hour.",
+      "Fetches the latest data in fixed order — US stocks, gold, US Treasury bonds, silver, then crypto, A-shares, Hong Kong and other markets — plus major market events, and saves today's issue of the finance daily; fetches at most once per hour, on the hour.",
     request: z.object({}),
     response: z.object({ status: refreshStatusSchema }),
     async handler(ctx) {
@@ -473,7 +506,13 @@ async function refreshDaily(ctx: Ctx) {
   // fall on UTC hour boundaries.
   const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
   const today = await loadSnapshot(ctx, shanghaiDateKey(new Date()));
-  if (today && new Date(today.fetchedAt).getTime() >= hourStart) {
+  // 白银模块上线前的当日快照没有 silver 数据：允许补抓一次补齐，
+  // 之后恢复整点门控（补抓后 silver 非空，不会循环）。
+  if (
+    today &&
+    today.silver.length > 0 &&
+    new Date(today.fetchedAt).getTime() >= hourStart
+  ) {
     return refreshStatus(ctx, REFRESH_KEY);
   }
   const db = ctx.db<typeof schema>();
@@ -482,7 +521,7 @@ async function refreshDaily(ctx: Ctx) {
     timeoutMs: 240_000,
     fetch: (signal) => buildPayload(ctx, signal),
     isEmpty: (p) =>
-      p.aShares.length + p.hk.length + p.us.length + p.crypto.length + p.gold.length === 0,
+      p.us.length + p.gold.length + p.silver.length + p.crypto.length + p.aShares.length + p.hk.length === 0,
     save: async (payload) => {
       await db
         .insert(schema.snapshots)
@@ -601,6 +640,7 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
   let hk = clean(attachHourly(attachHistory(sina?.hk ?? [])));
   let us = clean(attachHourly(attachHistory(sina?.us ?? [])));
   let gold = clean(attachHourly(attachHistory(sina?.gold ?? [])));
+  let silver = clean(attachHourly(attachHistory(sina?.silver ?? [])));
   let others = clean(attachHourly(attachHistory(sina?.others ?? [])));
   let crypto = clean(cryptoRaw);
   let bonds = bondsRaw;
@@ -618,6 +658,7 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
     hk = reuse("港股", hk, prev.hk);
     us = reuse("美股指数", us, prev.us);
     gold = reuse("黄金", gold, prev.gold);
+    silver = reuse("白银", silver, prev.silver);
     others = reuse("其他市场", others, prev.others);
     crypto = reuse("加密货币", crypto, prev.crypto);
     if (
@@ -663,15 +704,17 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
     hk = reuseHistory(hk, prev.hk);
     us = reuseHistory(us, prev.us);
     gold = reuseHistory(gold, prev.gold);
+    silver = reuseHistory(silver, prev.silver);
     others = reuseHistory(others, prev.others);
     crypto = reuseHistory(crypto, prev.crypto);
   }
   for (const [label, qs] of [
+    ["美股指数", us],
+    ["黄金", gold],
+    ["白银", silver],
+    ["加密货币", crypto],
     ["A股", aShares],
     ["港股", hk],
-    ["美股指数", us],
-    ["加密货币", crypto],
-    ["黄金", gold],
   ] as const) {
     if (qs.length === 0) notes.push(`${label}行情暂未取到，本期留空。`);
   }
@@ -693,7 +736,9 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
   const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
   const flowsThisHour =
     prev?.fundFlows.fetchedAt &&
-    new Date(prev.fundFlows.fetchedAt).getTime() >= hourStart
+    new Date(prev.fundFlows.fetchedAt).getTime() >= hourStart &&
+    // 白银资金条上线前的读数没有 silver 项，补抓一次补齐。
+    prev.fundFlows.items.some((i) => i.module === "silver")
       ? prev.fundFlows
       : null;
   const [brief, fundFlows] = await Promise.all([
@@ -704,6 +749,7 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
       us,
       crypto,
       gold,
+      silver,
       others,
       usBonds: bonds,
     }).catch((e: unknown) => {
@@ -714,7 +760,7 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
       ? Promise.resolve(flowsThisHour)
       : fetchFundFlows(
           signal,
-          flowPrices({ us, gold, others }),
+          flowPrices({ us, gold, silver, others }),
           prev?.fundFlows.items ?? [],
         ).catch((e: unknown) => {
           notes.push(`资金动向暂不可用：${errText(e)}`);
@@ -743,7 +789,7 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
     summary: keepPrevBrief
       ? prev.summary
       : (brief?.summary ??
-        fallbackSummary(aShares, hk, us, crypto, gold, bonds)),
+        fallbackSummary(aShares, hk, us, crypto, gold, silver, bonds)),
     events: keepPrevBrief ? prev.events : (brief?.events ?? []),
     signals: keepPrevBrief ? prev.signals : (brief?.signals ?? []),
     watchNext: keepPrevBrief ? prev.watchNext : (brief?.watchNext ?? ""),
@@ -752,6 +798,7 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
     us,
     crypto,
     gold,
+    silver,
     others,
     bonds: { us: bonds, cn10y },
     fundFlows,
@@ -790,6 +837,7 @@ type FlowPrices = {
   spx: number | null;
   ndx: number | null;
   gold: number | null;
+  silver: number | null;
   crude: number | null;
   dxy: number | null;
 };
@@ -797,6 +845,7 @@ type FlowPrices = {
 function flowPrices(qs: {
   us: Quote[];
   gold: Quote[];
+  silver: Quote[];
   others: Quote[];
 }): FlowPrices {
   const pick = (arr: Quote[], key: string) =>
@@ -805,6 +854,7 @@ function flowPrices(qs: {
     spx: pick(qs.us, "gb_inx"),
     ndx: pick(qs.us, "gb_ndx"),
     gold: pick(qs.gold, "hf_XAU"),
+    silver: pick(qs.silver, "hf_XAG"),
     crude: pick(qs.others, "hf_CL"),
     dxy: pick(qs.others, "DINIW"),
   };
@@ -828,15 +878,17 @@ async function refreshFundFlows(ctx: Ctx): Promise<FundFlows> {
   const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
   if (
     prevFlows.fetchedAt &&
-    new Date(prevFlows.fetchedAt).getTime() >= hourStart
+    new Date(prevFlows.fetchedAt).getTime() >= hourStart &&
+    // 白银资金条上线前的读数没有 silver 项，补抓一次补齐。
+    prevFlows.items.some((i) => i.module === "silver")
   ) {
     return prevFlows;
   }
   const fundFlows = await fetchFundFlows(
     AbortSignal.timeout(90_000),
     prev
-      ? flowPrices({ us: prev.us, gold: prev.gold, others: prev.others })
-      : { spx: null, ndx: null, gold: null, crude: null, dxy: null },
+      ? flowPrices({ us: prev.us, gold: prev.gold, silver: prev.silver, others: prev.others })
+      : { spx: null, ndx: null, gold: null, silver: null, crude: null, dxy: null },
     prevFlows.items,
   ).catch(() => prevFlows);
   if (prev && fundFlows.fetchedAt !== prevFlows.fetchedAt) {
@@ -933,6 +985,7 @@ async function fetchFundFlows(
     "bonds-ust10",
     "bonds-ust2",
     "gold-cot",
+    "silver-cot",
     "others-crude",
     "others-dxy",
   ];
@@ -961,14 +1014,16 @@ async function fetchFundFlows(
     }
     return item;
   });
+  // 固定顺序：美股 → 黄金 → 美债 → 白银 → 加密货币 → A股 → 港股 → 其他。
   const order: Record<FundFlowItem["module"], number> = {
-    aShares: 0,
-    hk: 1,
-    us: 2,
-    crypto: 3,
-    bonds: 4,
-    gold: 5,
-    others: 6,
+    us: 0,
+    gold: 1,
+    bonds: 2,
+    silver: 3,
+    crypto: 4,
+    aShares: 5,
+    hk: 6,
+    others: 7,
   };
   items.sort((x, y) => order[x.module] - order[y.module]);
   return { fetchedAt: new Date().toISOString(), items };
@@ -1246,6 +1301,17 @@ const COT_DEFS: CotDef[] = [
     major: 30,
     notable: 15,
     extra: "黄金ETF日度申赎无稳定免费公开源，以期货投机持仓观察机构资金方向。",
+  },
+  {
+    // COMEX 白银期货合约代码 084691，每手 5000 盎司（2026-12-26 实测有值）。
+    code: "084691",
+    module: "silver",
+    key: "silver-cot",
+    label: "COMEX白银期货机构持仓",
+    notional: (p) => (p.silver ? 5000 * p.silver : null),
+    major: 10,
+    notable: 5,
+    extra: "白银ETF（如SLV）日度持仓/申赎无稳定免费公开源，以期货投机持仓观察机构资金方向，不估算ETF流量。",
   },
   {
     code: "067651",
@@ -1591,6 +1657,8 @@ type LongDef =
   | { kind: "usDaily"; sina: string }
   | { kind: "futures"; sina: string }
   | { kind: "fred"; id: string }
+  | { kind: "innerFutures"; sina: string }
+  | { kind: "ratio" }
   | { kind: "crypto"; product: string; start: string };
 
 const LONG_DEFS: Record<string, LongDef> = {
@@ -1615,6 +1683,14 @@ const LONG_DEFS: Record<string, LongDef> = {
   gb_iwm: { kind: "usDaily", sina: "IWM" },
   hf_XAU: { kind: "futures", sina: "XAU" },
   hf_GC: { kind: "futures", sina: "GC" },
+  hf_XAG: { kind: "futures", sina: "XAG" },
+  hf_SI: { kind: "futures", sina: "SI" },
+  // 沪银连续（上期所白银期货主力连续）：新浪内盘期货日K自 2012-05-10
+  // 上市以来全历史（2026-12-26 实测）；分钟线时间标注为下一交易日、
+  // 无法可靠还原真实时刻，不做分时/小时图。
+  nf_AG0: { kind: "innerFutures", sina: "AG0" },
+  // 金银比：伦敦金与伦敦银日K按日期对齐相除，月线聚合。
+  gs_ratio: { kind: "ratio" },
   hf_CL: { kind: "futures", sina: "CL" },
   znb_VIX: { kind: "fred", id: "VIXCLS" },
   fx_susdcny: { kind: "fred", id: "DEXCHUS" },
@@ -1639,7 +1715,7 @@ const LONG_DEFS: Record<string, LongDef> = {
  *   交易日）；美股新浪 5分钟K 1023 根（约 13 个交易日）；港股腾讯
  *   day/query 近5日分钟线；加密 Coinbase 5分钟K 近5日。详情默认只显示
  *   最近一日，可切近5日/全部可得。
- * 沪金与美元指数暂无可靠长周期来源，返回空并注明。
+ * 沪金、上海银Ag(T+D)与美元指数暂无可靠长周期来源，返回空并注明。
  */
 async function fetchLongHistory(
   key: string,
@@ -1886,6 +1962,67 @@ async function fetchLongHistory(
           note: null,
         };
       }
+      case "innerFutures": {
+        const rows = await fetchJsonpRows(
+          `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_=/InnerFuturesNewService.getDailyKLine?symbol=${def.sina}`,
+          signal,
+          sinaHeaders,
+        );
+        const all = rows.flatMap((r) => {
+          const d = strField(r, "d");
+          const c = num(strField(r, "c"));
+          return d && c !== null ? [[d, c] as [string, number]] : [];
+        });
+        return {
+          daily: clean(all),
+          dailySource: "新浪财经内盘期货日K",
+          monthly: monthlyOf(all),
+          monthlySource: "新浪财经内盘期货日K聚合月线",
+          minute: [],
+          minuteSource: null,
+          hourly: [],
+          hourlySource: null,
+          note: null,
+        };
+      }
+      case "ratio": {
+        const loadDaily = async (symbol: string) => {
+          const rows = await fetchJsonpRows(
+            `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_=/GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=${symbol}`,
+            signal,
+            sinaHeaders,
+          );
+          return new Map(
+            rows.flatMap((r) => {
+              const d = strField(r, "date");
+              const c = num(strField(r, "close"));
+              return d && c !== null && c > 0
+                ? [[d, c] as [string, number]]
+                : [];
+            }),
+          );
+        };
+        const [goldDaily, silverDaily] = await Promise.all([
+          loadDaily("XAU"),
+          loadDaily("XAG"),
+        ]);
+        const all: Array<[string, number]> = [];
+        for (const [d, g] of goldDaily) {
+          const sv = silverDaily.get(d);
+          if (sv) all.push([d, Math.round((g / sv) * 100) / 100]);
+        }
+        return {
+          daily: clean(all),
+          dailySource: "伦敦金÷伦敦银日K计算（新浪财经）",
+          monthly: monthlyOf(all),
+          monthlySource: "伦敦金÷伦敦银日K计算聚合月线（新浪财经）",
+          minute: [],
+          minuteSource: null,
+          hourly: [],
+          hourlySource: null,
+          note: null,
+        };
+      }
       case "fred": {
         const res = await fetch(
           `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${def.id}`,
@@ -2058,6 +2195,10 @@ const SINA_CODES = [
   "hf_XAU", // 伦敦金
   "hf_GC", // COMEX黄金
   "gds_AU9999", // 沪金 Au99.99
+  "hf_XAG", // 伦敦银（现货白银）
+  "hf_SI", // COMEX白银（纽约白银）
+  "nf_AG0", // 沪银连续（上期所白银期货主力连续）
+  "gds_AGTD", // 上海银 Ag(T+D)（上海黄金交易所白银延期）
   "gb_inx", // 标普500
   "gb_dji", // 道琼斯
   "gb_ixic", // 纳斯达克综合
@@ -2194,6 +2335,79 @@ async function fetchSina(signal: AbortSignal) {
     });
   }
 
+  // 白银（2026-12-26 实测：伦敦银 42.62、COMEX白银 42.83、沪银连续
+  // 10281 元/千克、上海银Ag(T+D) 10270 元/千克）。
+  const silver: Quote[] = [];
+  const xag = raw.get("hf_XAG");
+  if (xag) silver.push(futuresQuote("hf_XAG", "伦敦银（现货）", xag, "美元/盎司"));
+  const si = raw.get("hf_SI");
+  if (si) silver.push(futuresQuote("hf_SI", "COMEX 白银期货", si, "美元/盎司"));
+  const ag0 = raw.get("nf_AG0");
+  if (ag0) {
+    // 内盘期货格式: 名称,时间,今开,最高,最低,?,买价,卖价,最新价,结算价,
+    // 昨结算,买量,卖量,成交量,持仓量,市场,品种,日期,...
+    const price = num(ag0[8]);
+    const prevSettle = num(ag0[10]);
+    silver.push({
+      key: "nf_AG0",
+      name: "沪银连续（上期所）",
+      price,
+      change:
+        price !== null && prevSettle ? round2(price - prevSettle) : null,
+      changePct:
+        price !== null && prevSettle
+          ? round2(((price - prevSettle) / prevSettle) * 100)
+          : null,
+      unit: "元/千克",
+      asOf: ag0[17] ?? null,
+      extra:
+        ag0[3] && ag0[4]
+          ? `日内 ${fmtNum(num(ag0[4]))} – ${fmtNum(num(ag0[3]))} · 白银期货主力连续`
+          : "白银期货主力连续",
+      spark: [],
+      history: [],
+      historySource: null,
+      hourly: [],
+      hourlySource: null,
+      intraday: [],
+      intradaySource: null,
+      source: "新浪财经",
+    });
+  }
+  const agtd = raw.get("gds_AGTD");
+  if (agtd) {
+    silver.push(futuresQuote("gds_AGTD", "上海银 Ag(T+D)", agtd, "元/千克"));
+  }
+  // 金银比 = 伦敦金 ÷ 伦敦银（同一数据源同一时点计算，非独立行情源）。
+  const xauPrice = xau ? num(xau[0]) : null;
+  const xagPrice = xag ? num(xag[0]) : null;
+  const xauPrev = xau ? num(xau[7]) : null;
+  const xagPrev = xag ? num(xag[7]) : null;
+  if (xauPrice && xagPrice) {
+    const ratio = xauPrice / xagPrice;
+    const prevRatio = xauPrev && xagPrev ? xauPrev / xagPrev : null;
+    silver.push({
+      key: "gs_ratio",
+      name: "金银比",
+      price: round2(ratio),
+      change: prevRatio ? round2(ratio - prevRatio) : null,
+      changePct: prevRatio
+        ? round2(((ratio - prevRatio) / prevRatio) * 100)
+        : null,
+      unit: "倍",
+      asOf: xag?.[12] ? `${xag[12]} ${xag[6] ?? ""}`.trim() : null,
+      extra: "伦敦金÷伦敦银，1盎司黄金可换白银盎司数",
+      spark: [],
+      history: [],
+      historySource: null,
+      hourly: [],
+      hourlySource: null,
+      intraday: [],
+      intradaySource: null,
+      source: "新浪财经（伦敦金÷伦敦银计算值）",
+    });
+  }
+
   const us: Quote[] = [];
   const usDefs: Array<[string, string, string, string | null]> = [
     ["gb_inx", "标普500", "点", null],
@@ -2297,7 +2511,7 @@ async function fetchSina(signal: AbortSignal) {
     });
   }
 
-  return { aShares, hk, us, gold, others };
+  return { aShares, hk, us, gold, silver, others };
 }
 
 /** hf_* 期货格式: 现价,?,买价,卖价,最高,最低,时间,昨收,今开,...,日期,名称 */
@@ -2337,7 +2551,8 @@ type HistorySeries = {
 
 /**
  * 近90个交易日日收盘序列（点击卡片看走势）。每个标的独立抓取、独立失败：
- * 某条曲线取不到只影响该卡片，不拖垮整期日报。沪金 Au99.99 与美元指数
+ * 某条曲线取不到只影响该卡片，不拖垮整期日报。沪金 Au99.99、上海银
+ * Ag(T+D) 与美元指数
  * 暂无可靠日K来源，保持无曲线，详情里如实说明。
  */
 async function fetchHistories(
@@ -2451,10 +2666,12 @@ async function fetchHistories(
     });
   }
 
-  // 伦敦金 / COMEX金 / 纽约原油：新浪全球期货日K
+  // 伦敦金 / COMEX金 / 伦敦银 / COMEX银 / 纽约原油：新浪全球期货日K
   const futDefs: Array<[string, string]> = [
     ["hf_XAU", "XAU"],
     ["hf_GC", "GC"],
+    ["hf_XAG", "XAG"],
+    ["hf_SI", "SI"],
     ["hf_CL", "CL"],
   ];
   for (const [key, symbol] of futDefs) {
@@ -2494,7 +2711,39 @@ async function fetchHistories(
     });
   }
 
+  // 沪银连续：新浪内盘期货日K（全历史，取最后90日）
+  add("nf_AG0", "新浪财经内盘期货日K", async () => {
+    const rows = await fetchJsonpRows(
+      "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_=/InnerFuturesNewService.getDailyKLine?symbol=AG0",
+      timed(),
+      sinaHeaders,
+    );
+    return rows.flatMap((r) => {
+      const d = strField(r, "d");
+      const c = num(strField(r, "c"));
+      return d && c !== null ? [[d, c] as [string, number]] : [];
+    });
+  });
+
   await Promise.all(jobs);
+  // 金银比近90日：伦敦金与伦敦银日K按日期对齐相除。
+  const goldHist = out.get("hf_XAU");
+  const silverHist = out.get("hf_XAG");
+  if (goldHist && silverHist) {
+    const silverByDate = new Map(silverHist.points);
+    const ratioPoints = goldHist.points.flatMap(([d, g]) => {
+      const sv = silverByDate.get(d);
+      return sv
+        ? [[d, Math.round((g / sv) * 100) / 100] as [string, number]]
+        : [];
+    });
+    if (ratioPoints.length >= 2) {
+      out.set("gs_ratio", {
+        points: ratioPoints.slice(-90),
+        source: "伦敦金÷伦敦银日K计算（新浪财经）",
+      });
+    }
+  }
   return out;
 }
 
@@ -2502,7 +2751,8 @@ async function fetchHistories(
  * 小时图与一日分时。A股/美股有真 60 分钟K；港股与全球期货只有最近
  * 交易日/时段的分时数据，小时图由分时聚合、来源标注里说清；分时图用
  * 最近交易日分钟线（美股 5 分钟K，其 1 分钟K 为陈旧数据不用）。
- * VIX、沪金、美元指数、美元/人民币无可靠小时/分时来源，保持无图。
+ * VIX、沪金、沪银连续、上海银Ag(T+D)、美元指数无可靠小时/分时来源
+ * （美元/人民币用腾讯外汇分钟线），保持无图并注明。
  * 时间戳为市场本地时间（A股/港股/期货北京时间，美股美东时间）。
  */
 async function fetchIntradayHourly(
@@ -2669,11 +2919,13 @@ async function fetchIntradayHourly(
     });
   }
 
-  // 伦敦金 / COMEX金 / 纽约原油：新浪全球期货最近时段分时一次抓取，
-  // 分时图用分钟线（抽稀），小时图按小时分桶聚合
+  // 伦敦金 / COMEX金 / 伦敦银 / COMEX银 / 纽约原油：新浪全球期货最近
+  // 时段分时一次抓取，分时图用分钟线（抽稀），小时图按小时分桶聚合
   const futDefs: Array<[string, string]> = [
     ["hf_XAU", "XAU"],
     ["hf_GC", "GC"],
+    ["hf_XAG", "XAG"],
+    ["hf_SI", "SI"],
     ["hf_CL", "CL"],
   ];
   for (const [key, symbol] of futDefs) {
@@ -2741,6 +2993,34 @@ async function fetchIntradayHourly(
   });
 
   await Promise.all(jobs);
+  // 金银比分时/小时：伦敦金与伦敦银同一时点相除（时点对齐才计算）。
+  const ratioOf = (
+    goldSeries: HistorySeries | undefined,
+    silverSeries: HistorySeries | undefined,
+  ): Array<[string, number]> => {
+    if (!goldSeries || !silverSeries) return [];
+    const silverByTs = new Map(silverSeries.points);
+    return goldSeries.points.flatMap(([ts, g]) => {
+      const sv = silverByTs.get(ts);
+      return sv
+        ? [[ts, Math.round((g / sv) * 100) / 100] as [string, number]]
+        : [];
+    });
+  };
+  const ratioIntraday = ratioOf(intraday.get("hf_XAU"), intraday.get("hf_XAG"));
+  if (ratioIntraday.length >= 2) {
+    intraday.set("gs_ratio", {
+      points: ratioIntraday,
+      source: "伦敦金÷伦敦银分时计算（新浪财经）",
+    });
+  }
+  const ratioHourly = ratioOf(hourly.get("hf_XAU"), hourly.get("hf_XAG"));
+  if (ratioHourly.length >= 2) {
+    hourly.set("gs_ratio", {
+      points: ratioHourly,
+      source: "伦敦金÷伦敦银小时聚合计算（新浪财经）",
+    });
+  }
   return { hourly, intraday };
 }
 
@@ -3184,7 +3464,7 @@ const briefSchema = z.object({
     .array(z.string())
     .max(5)
     .describe("市场信号解读，每条一句话，结合给定行情数字"),
-  watchNext: z.string().describe("接下来关注：一句话列出接下来1-3天关键变量，美股/美联储/美债变量排在前面"),
+  watchNext: z.string().describe("接下来关注：一句话列出接下来1-3天关键变量，按美股、黄金、美债、白银、其他顺序排列"),
   cn10y: z
     .object({
       yieldPct: z.number().describe("中国10年期国债收益率，百分数值如 1.53"),
@@ -3220,6 +3500,7 @@ async function buildBrief(
     us: Quote[];
     crypto: Quote[];
     gold: Quote[];
+    silver: Quote[];
     others: Quote[];
     usBonds: z.infer<typeof bondPointSchema>[];
   },
@@ -3229,13 +3510,14 @@ async function buildBrief(
   // 绝不把其他媒体的内容标成彭博/华尔街日报。
   const queries = [
     `S&P 500 Nasdaq Dow Jones US stocks Federal Reserve ${data.dateKey}`,
-    `site:bloomberg.com markets stocks bonds gold economy ${data.dateKey}`,
+    `site:bloomberg.com markets stocks gold bonds silver economy ${data.dateKey}`,
     `site:wsj.com markets stocks economy Federal Reserve ${data.dateKey}`,
     `site:reuters.com markets stocks currencies commodities ${data.dateKey}`,
     `site:cnbc.com markets stocks economy ${data.dateKey}`,
     `site:ft.com markets economy stocks ${data.dateKey}`,
     `site:caixin.com OR site:yicai.com OR site:stcn.com A股 港股 市场 ${data.dateKey}`,
-    `比特币 以太坊 黄金 价格 动态 ${data.dateKey}`,
+    `黄金 白银 金价 银价 金银比 价格 动态 ${data.dateKey}`,
+    `比特币 以太坊 加密货币 价格 动态 ${data.dateKey}`,
     `中国10年期国债收益率 最新 ${data.dateKey}`,
   ];
   const searches = await Promise.all(
@@ -3290,21 +3572,23 @@ async function buildBrief(
 
   const quoteLine = (q: Quote) =>
     `${q.name} ${q.price ?? "—"}${q.unit} (${q.changePct === null ? "—" : `${q.changePct > 0 ? "+" : ""}${q.changePct}%`})`;
+  // 行情材料按固定顺序喂给编辑：美股 → 黄金 → 美债 → 白银 → 其他。
   const marketLines = [
     ...data.us.map(quoteLine),
-    ...data.crypto.map(quoteLine),
     ...data.gold.map(quoteLine),
-    ...data.aShares.map(quoteLine),
-    ...data.hk.map(quoteLine),
-    ...data.others.map(quoteLine),
     ...data.usBonds.map(
       (b) => `美国${b.tenor}国债收益率 ${b.yieldPct ?? "—"}%（${b.asOf ?? ""}）`,
     ),
+    ...data.silver.map(quoteLine),
+    ...data.crypto.map(quoteLine),
+    ...data.aShares.map(quoteLine),
+    ...data.hk.map(quoteLine),
+    ...data.others.map(quoteLine),
   ].join("\n");
 
   const brief = await ctx.inference.complete(
     [
-      `今天是 ${data.dateKey}（Asia/Shanghai）。你是一名财经日报编辑，为一位主要看美股的读者整理今日简报：重心是美股指数、美联储与美债、黄金与加密货币，A股与港股只作次要背景。`,
+      `今天是 ${data.dateKey}（Asia/Shanghai）。你是一名财经日报编辑，读者定的固定顺序是：美股 → 黄金 → 美债 → 白银 → 其他（加密货币、A股、港股等）。summary、events、signals、watchNext 全部按这个顺序组织，A股与港股只作次要背景。`,
       ``,
       `【已核实的行情数据】`,
       marketLines,
@@ -3314,9 +3598,9 @@ async function buildBrief(
       ``,
       `要求：`,
       `1. 只使用上面给出的行情数字和新闻材料，不要引入材料之外的具体数字、日期或事件，尤其不要写材料中没有的百分比和基点数；材料互相矛盾时以行情数据为准。`,
-      `2. summary 是一句话总览，以美股/美国宏观为主线开头点明今日主线，A股港股如提及放在后半句。`,
-      `3. events 只选近三天内发生或公布的全球金融重大事件（政策、宏观、市场异动），不要把旧闻当今日事件；排序美股与美国宏观事件优先靠前，A股/港股事件靠后且最多一条（除非确属全球重大）；每条 detail 含关键数字，sourceUrl 只能原样复制材料中的 URL。优先采用彭博社（Bloomberg）、华尔街日报（Wall Street Journal）、路透（Reuters）、金融时报（Financial Times）、CNBC、财新、第一财经、证券时报等主流财经媒体的材料；材料来自其他媒体时照实标注，绝不冒充主流媒体出处。`,
-      `4. signals 是结合行情数字的信号解读（如股债背离、避险情绪、曲线形态），不要重复罗列涨跌；第一条必须是美股相关信号。`,
+      `2. summary 是一句话总览，按美股、黄金、美债、白银、其他的顺序点明今日主线，A股港股如提及放在最后。`,
+      `3. events 只选近三天内发生或公布的全球金融重大事件（政策、宏观、市场异动），不要把旧闻当今日事件；排序严格按美股、黄金、美债、白银、其他（加密货币/A股/港股等）的顺序，A股/港股事件靠后且最多一条（除非确属全球重大）；每条 detail 含关键数字，sourceUrl 只能原样复制材料中的 URL。优先采用彭博社（Bloomberg）、华尔街日报（Wall Street Journal）、路透（Reuters）、金融时报（Financial Times）、CNBC、财新、第一财经、证券时报等主流财经媒体的材料；材料来自其他媒体时照实标注，绝不冒充主流媒体出处。`,
+      `4. signals 是结合行情数字的信号解读（如股债背离、金银比变化、避险情绪、曲线形态），不要重复罗列涨跌；按美股、黄金、美债、白银、其他的顺序排列，第一条必须是美股相关信号。`,
       `5. cn10y 仅当新闻材料明确写出中国10年期国债收益率的具体数值时填写，并注明日期；不确定就填 null，绝不估算。`,
       `6. 全部使用简体中文。`,
     ].join("\n"),
@@ -3334,6 +3618,7 @@ async function buildBrief(
       data.us,
       data.crypto,
       data.gold,
+      data.silver,
       data.usBonds,
     ),
     usBonds: data.usBonds,
@@ -3481,12 +3766,12 @@ function validateBrief(
         ? (ctxData.sourceByUrl.get(e.sourceUrl) ?? null)
         : null,
     }))
-    // 美股优先排序，主流媒体来源次之。
+    // 固定顺序排序（美股→黄金→美债→白银→其他），主流媒体来源次之。
     .sort((a, b) => {
-      const us = (e: (typeof brief.events)[number]) =>
-        US_TEXT_KEYWORDS.test(`${e.title} ${e.detail}`) ? 0 : 1;
+      const rank = (e: (typeof brief.events)[number]) =>
+        categoryRank(`${e.title} ${e.detail}`);
       return (
-        us(a) - us(b) ||
+        rank(a) - rank(b) ||
         mainstreamRank(a.sourceUrl ?? "") - mainstreamRank(b.sourceUrl ?? "")
       );
     });
@@ -3501,7 +3786,7 @@ function validateBrief(
     );
   }
 
-  const signals = usFirstByText(
+  const signals = orderedByCategory(
     brief.signals.filter(
       (s) => s.trim() && unverifiedFigures(s, allowed).length === 0,
     ),
@@ -3581,6 +3866,7 @@ function fallbackSummary(
   us: Quote[],
   crypto: Quote[],
   gold: Quote[],
+  silver: Quote[],
   bonds: z.infer<typeof bondPointSchema>[],
 ): string {
   const part = (q: Quote | undefined) =>
@@ -3588,14 +3874,16 @@ function fallbackSummary(
       ? `${q.name}${q.changePct >= 0 ? "涨" : "跌"} ${Math.abs(q.changePct).toFixed(2)}%`
       : null;
   const us10y = bonds.find((b) => b.tenor === "10年期");
+  // 固定顺序：美股 → 黄金 → 美债 → 白银 → 其他。
   const parts = [
     part(us[0]),
     part(us.find((q) => q.key === "gb_ixic")),
-    part(crypto[0]),
     part(gold[0]),
+    us10y?.yieldPct ? `美债10年期收益率 ${us10y.yieldPct}%` : null,
+    part(silver[0]),
+    part(crypto[0]),
     part(aShares[0]),
     part(hk[0]),
-    us10y?.yieldPct ? `美债10年期收益率 ${us10y.yieldPct}%` : null,
   ].filter(Boolean);
   return parts.length ? `${parts.join("，")}。` : "行情数据更新中。";
 }
