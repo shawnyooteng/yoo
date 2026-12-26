@@ -420,7 +420,7 @@ export const Actions = {
 
   refreshDaily: defineAction({
     description:
-      "Fetches the latest A-share, Hong Kong, crypto, bond and gold data plus major market events, and saves today's issue of the finance daily.",
+      "Fetches the latest US, bond, gold, crypto, A-share and Hong Kong data plus major market events, and saves today's issue of the finance daily; fetches at most once per hour, on the hour.",
     request: z.object({}),
     response: z.object({ status: refreshStatusSchema }),
     async handler(ctx) {
@@ -432,11 +432,11 @@ export const Actions = {
 
   refreshFundFlows: defineAction({
     description:
-      "Fetches the latest major fund inflows/outflows for every module (A-share main-force net flow, southbound net buying, CFTC speculative positioning, stablecoin supply change), merges them into today's issue, and returns them; refreshes once per hour on the hour unless forced.",
-    request: z.object({ force: z.boolean().optional() }),
+      "Returns the latest major fund inflows/outflows for every module (A-share main-force net flow, southbound net buying, CFTC speculative positioning, stablecoin supply change), merging them into today's issue; fetches at most once per hour, on the hour.",
+    request: z.object({}),
     response: z.object({ fundFlows: fundFlowsSchema }),
-    async handler(ctx, args) {
-      const fundFlows = await refreshFundFlows(ctx, args.force === true);
+    async handler(ctx) {
+      const fundFlows = await refreshFundFlows(ctx);
       ctx.invalidateQueries();
       return { fundFlows };
     },
@@ -466,6 +466,16 @@ export const Actions = {
 // ---------- refresh orchestration ----------
 
 async function refreshDaily(ctx: Ctx) {
+  // 全看板统一每小时整点更新一次，没有手动立即刷新：本小时的整点
+  // 更新已落库时直接返回现有状态，不重复抓源。整点 cron、页面整点
+  // 同步或本小时第一次调用（补跑错过的整点）才真正抓取。
+  // Asia/Shanghai is UTC+8 with no DST, so Shanghai hour boundaries
+  // fall on UTC hour boundaries.
+  const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  const today = await loadSnapshot(ctx, shanghaiDateKey(new Date()));
+  if (today && new Date(today.fetchedAt).getTime() >= hourStart) {
+    return refreshStatus(ctx, REFRESH_KEY);
+  }
   const db = ctx.db<typeof schema>();
   return refreshData(ctx, REFRESH_KEY, {
     label: "金融日报数据",
@@ -677,6 +687,15 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
     notes.push(`美债收益率最新数据为 ${bondAsOf}（FRED 发布滞后）。`);
   }
 
+  // Fund flows change once per hour on the hour, like the whole board:
+  // if this Shanghai hour already has a reading, reuse it instead of
+  // refetching.
+  const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  const flowsThisHour =
+    prev?.fundFlows.fetchedAt &&
+    new Date(prev.fundFlows.fetchedAt).getTime() >= hourStart
+      ? prev.fundFlows
+      : null;
   const [brief, fundFlows] = await Promise.all([
     buildBrief(ctx, {
       dateKey,
@@ -691,14 +710,16 @@ async function buildPayload(ctx: Ctx, signal: AbortSignal): Promise<DailyPayload
       notes.push(`事件提炼暂不可用：${errText(e)}`);
       return null;
     }),
-    fetchFundFlows(
-      signal,
-      flowPrices({ us, gold, others }),
-      prev?.fundFlows.items ?? [],
-    ).catch((e: unknown) => {
-      notes.push(`资金动向暂不可用：${errText(e)}`);
-      return prev?.fundFlows ?? { fetchedAt: null, items: [] };
-    }),
+    flowsThisHour
+      ? Promise.resolve(flowsThisHour)
+      : fetchFundFlows(
+          signal,
+          flowPrices({ us, gold, others }),
+          prev?.fundFlows.items ?? [],
+        ).catch((e: unknown) => {
+          notes.push(`资金动向暂不可用：${errText(e)}`);
+          return prev?.fundFlows ?? { fetchedAt: null, items: [] };
+        }),
   ]);
   if (brief) notes.push(...brief.notes);
 
@@ -796,12 +817,9 @@ function flowPrices(qs: {
  * stored snapshot is returned as-is, so opening the page never triggers
  * an extra fetch; the first caller of a new hour (cron, or the page if
  * the cron has not landed yet) performs that hour's single fetch.
- * `force` is the manual 「立即刷新资金」 button and always refetches.
+ * There is no manual immediate refresh.
  */
-async function refreshFundFlows(
-  ctx: Ctx,
-  force: boolean,
-): Promise<FundFlows> {
+async function refreshFundFlows(ctx: Ctx): Promise<FundFlows> {
   const dateKey = shanghaiDateKey(new Date());
   const prev = await loadSnapshot(ctx, dateKey);
   const prevFlows = prev?.fundFlows ?? { fetchedAt: null, items: [] };
@@ -809,7 +827,6 @@ async function refreshFundFlows(
   // on UTC hour boundaries.
   const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
   if (
-    !force &&
     prevFlows.fetchedAt &&
     new Date(prevFlows.fetchedAt).getTime() >= hourStart
   ) {
@@ -977,7 +994,7 @@ async function fetchAShareMainFlow(
     currency: "CNY" as const,
     periodLabel: "交易日累计",
     caliber:
-      "主力=大单+超大单净额（东方财富分单口径），上证+深市合计，分时累计，交易时段即时更新（延迟行情源）。这是数据商按单笔成交金额划分估算的，非交易所官方数据，拆单会影响统计，仅供方向参考。北向资金净买入自2024年8月起不再日度披露，不在此估算。与新闻报道的主力资金数字可能因统计范围与分单阈值不同而有差异，本看板以东方财富上证+深市大单+超大单口径为准。",
+      "主力=大单+超大单净额（东方财富分单口径），上证+深市合计，分时累计，本看板每小时整点抓取一次（延迟行情源）。这是数据商按单笔成交金额划分估算的，非交易所官方数据，拆单会影响统计，仅供方向参考。北向资金净买入自2024年8月起不再日度披露，不在此估算。与新闻报道的主力资金数字可能因统计范围与分单阈值不同而有差异，本看板以东方财富上证+深市大单+超大单口径为准。",
     source: "东方财富资金流向",
     trendLabel: "当日分时累计净额（亿元）",
   };
@@ -1092,7 +1109,7 @@ async function fetchSouthboundFlow(
     currency: "HKD" as const,
     periodLabel: "最近交易日",
     caliber:
-      "港股通（沪+深）南向资金净买入额，日度披露、收盘后更新；盘中无可靠公开即时净买入数据，不估算。",
+      "港股通（沪+深）南向资金净买入额，日度披露、收盘后更新；盘中无可靠公开净买入数据，不估算。",
     source: "东方财富数据中心（港股通）",
     trendLabel: "近20个交易日每日净买入（亿港元）",
   };

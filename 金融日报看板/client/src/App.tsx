@@ -49,6 +49,9 @@ export function App() {
   const daily = useQuery({
     queryKey: ["daily", selectedDate ?? "latest"],
     queryFn: () => api.getDaily(selectedDate ? { date: selectedDate } : {}),
+    // 页面打开期间只在下一个整点过后同步一次，与每小时整点更新对齐；
+    // 北京时间整点与 UTC 整点是同一时刻，留 20 秒等整点抓取落库。
+    refetchInterval: () => 3_600_000 - (Date.now() % 3_600_000) + 20_000,
   });
   const refresh = useMutation({
     mutationFn: () => api.refreshDaily({}),
@@ -58,26 +61,24 @@ export function App() {
     },
   });
 
-  // Refresh on open when: no issue yet, the latest data is over an hour
-  // old, or today's snapshot predates the intraday/hourly curves (or a
-  // curve fetch failed) — otherwise the detail view would show no
-  // 分时/小时 tabs until the next hourly run. Once per mount, so a
-  // genuinely failing source cannot loop.
-  const autoTried = useRef(false);
+  // 全看板统一每小时整点更新一次，没有手动刷新按钮：打开页面时若
+  // 本小时的整点更新还没落库（无本期、最新一期不是今天，或快照抓取
+  // 时间早于本小时整点），补跑这一次整点更新；本小时已更新过则不再
+  // 抓取。每个整点最多补跑一次，源站故障也不会循环重试，下一个
+  // 整点再试。服务端 refreshDaily 同样按整点门控。
+  const autoHour = useRef<number | null>(null);
   const data = daily.data;
   useEffect(() => {
-    if (!data || autoTried.current || refresh.isPending || selectedDate) return;
+    if (!data || refresh.isPending || selectedDate) return;
+    const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    if (autoHour.current === hourStart) return;
     const latest = data.dates[0];
     const fetchedAt = data.snapshot?.payload.fetchedAt;
-    const stale =
+    const predatesHour =
       fetchedAt !== undefined &&
-      Date.now() - new Date(fetchedAt).getTime() > 60 * 60 * 1000;
-    const curvesMissing =
-      latest === data.todayKey &&
-      data.snapshot !== null &&
-      !data.snapshot.payload.curvesReady;
-    if (!latest || latest < data.todayKey || stale || curvesMissing) {
-      autoTried.current = true;
+      new Date(fetchedAt).getTime() < hourStart;
+    if (!latest || latest < data.todayKey || predatesHour) {
+      autoHour.current = hourStart;
       refresh.mutate();
     }
   }, [data, refresh, selectedDate]);
@@ -105,10 +106,9 @@ export function App() {
         ].find((q) => q.key === selectedKey) ?? null)
       : null;
 
-  // 重大资金动向每小时整点更新一次（与日报同步）：页面打开时先取
+  // 重大资金动向与全看板同步，每小时整点更新一次：页面打开时先取
   // 本小时已抓取的那份（服务端按整点缓存，同一小时内不重复抓源），
-  // 之后只在下一个整点过后自动同步一次，不再每分钟轮询；往期日报
-  // 只看当期快照。手动点「立即刷新资金」仍可强制刷新。
+  // 之后只在下一个整点过后自动同步一次；往期日报只看当期快照。
   const fundQuery = useQuery({
     queryKey: ["fund-flows"],
     queryFn: () => api.refreshFundFlows({}),
@@ -117,14 +117,6 @@ export function App() {
     // 等整点抓取落库后再同步。
     refetchInterval: () => 3_600_000 - (Date.now() % 3_600_000) + 20_000,
     staleTime: 30 * 60_000,
-  });
-  const refreshFlows = useMutation({
-    mutationFn: () => api.refreshFundFlows({ force: true }),
-    onError: () => {},
-    onSuccess: (data) => {
-      queryClient.setQueryData(["fund-flows"], data);
-      void queryClient.invalidateQueries({ queryKey: ["daily"] });
-    },
   });
   const fundFlows =
     isToday && fundQuery.data ? fundQuery.data.fundFlows : payload?.fundFlows;
@@ -138,24 +130,10 @@ export function App() {
       {/* Masthead: date, one-line summary, five-market strip */}
       <header className="bg-[var(--ink-band)] text-[var(--on-ink)]">
         <div className="mx-auto max-w-5xl px-4 pb-5 pt-4 sm:px-6">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm text-[var(--on-ink-dim)]">
-              {payload ? formatDateCn(payload.dateKey) : "金融日报"}
-              {payload && !isToday ? " · 往期" : ""}
-            </p>
-            <button
-              type="button"
-              aria-label="更新今日数据"
-              onClick={() => {
-                setSelectedDate(undefined);
-                refresh.mutate();
-              }}
-              disabled={refresh.isPending}
-              className="shrink-0 rounded-full border border-[var(--on-ink-dim)] px-4 py-1.5 text-sm font-medium disabled:opacity-50"
-            >
-              {refresh.isPending ? "更新中…" : "更新数据"}
-            </button>
-          </div>
+          <p className="text-sm text-[var(--on-ink-dim)]">
+            {payload ? formatDateCn(payload.dateKey) : "金融日报"}
+            {payload && !isToday ? " · 往期" : ""}
+          </p>
 
           {payload ? (
             <>
@@ -178,7 +156,7 @@ export function App() {
               <p className="mt-2 text-sm text-[var(--on-ink-dim)]">
                 {refresh.isPending || daily.isPending
                   ? "正在抓取美股、国债、黄金、加密货币、A股与港股行情，并整理重大事件，通常需要一分钟左右。"
-                  : "还没有日报数据，点「更新数据」生成今天这一期。"}
+                  : "还没有日报数据，将在整点自动生成今天这一期。"}
               </p>
             </div>
           )}
@@ -218,12 +196,7 @@ export function App() {
           </nav>
 
           <main className="mx-auto max-w-5xl px-4 pb-10 sm:px-6">
-            <FundFlowSection
-              fundFlows={fundFlows}
-              isToday={isToday}
-              refreshing={refreshFlows.isPending || fundQuery.isFetching}
-              onRefresh={() => refreshFlows.mutate()}
-            />
+            <FundFlowSection fundFlows={fundFlows} isToday={isToday} />
             <PrevDaySummarySection payload={payload} dates={data?.dates ?? []} />
             <EventsSection payload={payload} />
             <QuoteSection
@@ -289,7 +262,7 @@ export function App() {
               <p>
                 行情来源：新浪财经（A股/港股/美股指数/黄金/原油/汇率）、加密货币交易所行情、美联储
                 FRED（美债收益率，有数日滞后，见标注日期）；走势曲线含分时、小时线、开盘/上市以来日线与月线（分时与小时线为数据源公开可得的最长范围，起止日期见详情；新浪/腾讯分钟线与日K/月K、FRED
-                序列、Coinbase K线，来源见详情；个别指标无可靠长周期来源时如实注明），点击卡片查看走势与概率预测，曲线可拖动平移、滚轮或双指缩放，悬停查看每个点的数值。重大事件优先取自彭博社、华尔街日报、路透、金融时报、CNBC、财新、第一财经等主流财经媒体，取不到原文时采用其他可核实来源并标注实际出处，每条附来源链接。每项行情标注自身数据日期，休市期间保持最近交易日数值不变。每小时自动更新一次，也可手动更新。重大资金动向与每模块主力资金走向：A股为东方财富主力净流入（沪深两市大单+超大单净额）分时累计——数据商按单笔金额估算、非交易所官方数据，拆单会影响统计，仅供方向参考，港股为港股通南向净买入日度数据，美股/国债/黄金/原油/美元指数为 CFTC COT 非商业净持仓周变化按合约乘数与现价折算（周度口径，非日度净流入），加密货币为 DefiLlama 美元稳定币总市值增减；各模块标注口径与来源，取不到可靠数据的如实注明、不估算。重大资金动向每小时整点更新一次（页面打开时整点后自动同步，也可点「立即刷新资金」手动刷新），新出现重大异动会横幅提醒。
+                序列、Coinbase K线，来源见详情；个别指标无可靠长周期来源时如实注明），点击卡片查看走势与概率预测，曲线可拖动平移、滚轮或双指缩放，悬停查看每个点的数值。重大事件优先取自彭博社、华尔街日报、路透、金融时报、CNBC、财新、第一财经等主流财经媒体，取不到原文时采用其他可核实来源并标注实际出处，每条附来源链接。每项行情标注自身数据日期，休市期间保持最近交易日数值不变。全看板每小时整点自动更新一次。重大资金动向与每模块主力资金走向：A股为东方财富主力净流入（沪深两市大单+超大单净额）分时累计——数据商按单笔金额估算、非交易所官方数据，拆单会影响统计，仅供方向参考，港股为港股通南向净买入日度数据，美股/国债/黄金/原油/美元指数为 CFTC COT 非商业净持仓周变化按合约乘数与现价折算（周度口径，非日度净流入），加密货币为 DefiLlama 美元稳定币总市值增减；各模块标注口径与来源，取不到可靠数据的如实注明、不估算。重大资金动向每小时整点更新一次（页面打开时整点后自动同步），新出现重大异动会横幅提醒。
               </p>
               {payload.notes.map((n) => (
                 <p key={n} className="mt-1">
@@ -434,6 +407,19 @@ const FLOW_MODULE_LABELS: Record<FundFlowItem["module"], string> = {
 };
 
 /**
+ * 口径文案显示：旧期快照里「即时更新」类旧说法统一换成整点口径，
+ * 与全看板每小时整点更新一次一致；新快照服务端已直接写新文案。
+ */
+function caliberText(item: FundFlowItem): string {
+  return item.caliber
+    .replace(
+      "分时累计，交易时段即时更新（延迟行情源）",
+      "分时累计，本看板每小时整点抓取一次（延迟行情源）",
+    )
+    .replace("盘中无可靠公开即时净买入数据", "盘中无可靠公开净买入数据");
+}
+
+/**
  * 主力资金通俗说明（常显注明）：这个数字到底是什么、能不能当真金白银看。
  * 按 key 匹配，COT 持仓类按 kind 兜底；旧期快照同样生效。
  */
@@ -442,7 +428,7 @@ function flowExplainer(item: FundFlowItem): string {
     case "a-main":
       return "两市主力资金＝沪市＋深市超大单与大单的买入减卖出净额：正数是大资金净买入，负数是净卖出。它是数据商按单笔成交金额划分估算的，不是交易所官方数据；大资金把大单拆小会影响统计，只能看方向参考，不能当精确账目。";
     case "hk-south":
-      return "南向资金＝内地资金经港股通（沪＋深）净买入港股的金额，为互联互通日度披露口径，收盘后更新，盘中没有即时数。";
+      return "南向资金＝内地资金经港股通（沪＋深）净买入港股的金额，为互联互通日度披露口径，收盘后更新，盘中不披露。";
     case "crypto-stable":
       return "稳定币总市值增加≈有美元资金增发入场、减少≈赎回撤出，是链上资金进出的近似指标，不是某个交易所的净流入。";
     default:
@@ -558,7 +544,7 @@ function FundFlowStrip({ items }: { items: FundFlowItem[] }) {
   if (items.length === 0) {
     return (
       <div className="mb-3 rounded-[var(--radius)] border border-dashed border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--dim)]">
-        主力资金走向：暂无可靠主力资金数据（本期尚未抓取），点「更新数据」重试，不估算。
+        主力资金走向：暂无可靠主力资金数据（本期尚未抓取），将在下一个整点自动重试，不估算。
       </div>
     );
   }
@@ -612,7 +598,7 @@ function FundFlowStrip({ items }: { items: FundFlowItem[] }) {
           )}
           <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
             {item.trend.length >= 2 ? `小图：${item.trendLabel}。` : ""}
-            口径：{item.caliber} 来源：{item.source}。
+            口径：{caliberText(item)} 来源：{item.source}。
           </p>
           <FlowExplainerNote item={item} />
         </div>
@@ -628,13 +614,9 @@ function FundFlowStrip({ items }: { items: FundFlowItem[] }) {
 function FundFlowSection({
   fundFlows,
   isToday,
-  refreshing,
-  onRefresh,
 }: {
   fundFlows: Payload["fundFlows"] | undefined;
   isToday: boolean;
-  refreshing: boolean;
-  onRefresh: () => void;
 }) {
   const items = fundFlows?.items ?? [];
   // 美股优先：异动卡先美股、再美债/黄金/加密，A股/港股靠后；同组内
@@ -716,30 +698,19 @@ function FundFlowSection({
           </button>
         </div>
       )}
-      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[var(--dim)]">
-        <span>
-          {fundFlows?.fetchedAt
-            ? `资金数据更新于 ${formatTimeCn(fundFlows.fetchedAt)}（北京时间）`
-            : "资金数据尚未抓取"}
-          {isToday
-            ? " · 每小时整点更新一次 · A股主力资金为交易时段分时累计"
-            : ""}
-        </span>
-        {isToday && (
-          <button
-            type="button"
-            aria-label="立即刷新资金动向"
-            onClick={onRefresh}
-            disabled={refreshing}
-            className="rounded-full px-3 py-1 text-xs font-medium text-[var(--text)] ring-1 ring-[var(--border)] disabled:opacity-50"
-          >
-            {refreshing ? "刷新中…" : "立即刷新资金"}
-          </button>
-        )}
-      </div>
+      <p className="mb-3 text-xs text-[var(--dim)]">
+        {fundFlows?.fetchedAt
+          ? `资金数据更新于 ${formatTimeCn(fundFlows.fetchedAt)}（北京时间）`
+          : "资金数据尚未抓取"}
+        {isToday
+          ? " · 每小时整点更新一次 · A股主力资金为交易时段分时累计"
+          : ""}
+      </p>
       {items.length === 0 ? (
         <p className="rounded-[var(--radius)] bg-[var(--surface)] p-4 text-sm text-[var(--dim)]">
-          本期尚未抓取资金动向，点「更新数据」或「立即刷新资金」生成；各模块主力资金走向见下方各板块顶部。
+          {isToday
+            ? "本期尚未抓取资金动向，将在整点自动生成；各模块主力资金走向见下方各板块顶部。"
+            : "本期未抓取资金动向；各模块主力资金走向见下方各板块顶部。"}
         </p>
       ) : alerts.length === 0 ? (
         <p className="rounded-[var(--radius)] bg-[var(--surface)] p-4 text-sm leading-relaxed text-[var(--dim)]">
@@ -786,7 +757,7 @@ function FundFlowSection({
                 {item.detail ? ` · ${item.detail}` : ""}
               </p>
               <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
-                口径：{item.caliber} 来源：{item.source}。
+                口径：{caliberText(item)} 来源：{item.source}。
               </p>
               <FlowExplainerNote item={item} />
             </article>
@@ -1060,7 +1031,7 @@ function EventsSection({ payload }: { payload: Payload }) {
     <SectionShell id="events" title="重大事件与信号">
       {payload.events.length === 0 && payload.signals.length === 0 ? (
         <p className="rounded-[var(--radius)] bg-[var(--surface)] p-4 text-sm text-[var(--dim)]">
-          本期事件整理暂未成功，行情数据不受影响；可点「更新数据」重试。
+          本期事件整理暂未成功，行情数据不受影响；将在下一个整点自动重试。
         </p>
       ) : (
         <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
@@ -1148,7 +1119,7 @@ function QuoteSection({
       <FundFlowStrip items={flowItems} />
       {quotes.length === 0 ? (
         <p className="rounded-[var(--radius)] bg-[var(--surface)] p-4 text-sm text-[var(--dim)]">
-          本期未取到该板块行情，点「更新数据」重试。
+          本期未取到该板块行情，将在下一个整点自动重试。
         </p>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -1927,7 +1898,7 @@ function QuoteDetail({
                 "该指标暂未取到月线数据，可切换到日线查看开盘以来走势。")
               : refreshing
                 ? "正在补齐分时线与小时线，稍等片刻会自动显示…"
-                : "该指标暂未取到可靠的分时线、小时线与历史日K曲线，本期只展示当前数值；下次更新会自动重试抓取。"}
+                : "该指标暂未取到可靠的分时线、小时线与历史日K曲线，本期只展示当前数值；下一个整点更新时会自动重试抓取。"}
         </p>
       )}
     </DetailSheet>
