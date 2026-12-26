@@ -1,0 +1,987 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<link rel="icon" href="data:," />
+<title>抖音推流算法模拟器</title>
+<style>
+  :root{
+    --bg:#f4f4f7; --card:#ffffff; --card2:#f0f0f4; --ink:#161823; --sub:#6b6d7a;
+    --line:#e4e4ea; --pink:#fe2c55; --pink-ink:#e02147; --cyan:#0aa8a2; --cyan-bright:#25f4ee;
+    --gold:#e8a13a; --green:#1d9e6c; --track:#e7e7ee; --shadow:0 10px 30px rgba(22,24,35,.08);
+    --phone:#161823;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0c0c12; --card:#171822; --card2:#1f202e; --ink:#f4f4f8; --sub:#9a9cab;
+      --line:#2a2b3a; --pink:#fe2c55; --pink-ink:#ff5c7d; --cyan:#25f4ee; --cyan-bright:#25f4ee;
+      --gold:#f0b45a; --green:#3ecf8e; --track:#2c2d3d; --shadow:0 10px 30px rgba(0,0,0,.45);
+    }
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    padding-bottom:calc(max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)) + 8px);
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:20px 16px 40px}
+  button{font:inherit;cursor:pointer}
+  .num{font-variant-numeric:tabular-nums}
+
+  /* ---------- top summary ---------- */
+  .intro{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 18px;margin:6px 2px 16px}
+  .intro h1{font-size:clamp(24px,4.5vw,34px);margin:0;letter-spacing:.01em;line-height:1.15}
+  .intro h1 .hl{color:var(--pink-ink)}
+  .intro p{margin:0;color:var(--sub);font-size:14px;max-width:560px;line-height:1.55}
+  .summary{
+    background:var(--phone);color:#fff;border-radius:20px;padding:20px 22px;
+    display:grid;grid-template-columns:auto 1fr auto;gap:18px;align-items:center;
+    box-shadow:var(--shadow);position:relative;overflow:hidden;
+  }
+  .summary::before{content:"";position:absolute;inset:0;
+    background:radial-gradient(420px 200px at 12% -40%,rgba(37,244,238,.28),transparent 60%),
+               radial-gradient(460px 220px at 95% 130%,rgba(254,44,85,.32),transparent 60%);}
+  .summary>*{position:relative}
+  .ring{width:104px;height:104px;flex:none}
+  .ring .bgc{stroke:rgba(255,255,255,.16)}
+  .ring .fgc{stroke:url(#ringGrad);transition:stroke-dashoffset .6s ease}
+  .ring text{fill:#fff}
+  .sum-main{min-width:0}
+  .verdict{font-size:clamp(19px,3.4vw,26px);font-weight:700;margin:0 0 4px;line-height:1.25}
+  .verdict-sub{color:rgba(255,255,255,.72);font-size:13.5px;margin:0;line-height:1.55}
+  .sum-plays{text-align:right}
+  .sum-plays .lab{font-size:12px;color:rgba(255,255,255,.65);letter-spacing:.08em}
+  .sum-plays .big{font-size:clamp(30px,5.5vw,44px);font-weight:800;line-height:1.1}
+  .sum-plays .range{font-size:13px;color:var(--cyan-bright)}
+  @media (max-width:640px){
+    .summary{grid-template-columns:auto 1fr;padding:16px}
+    .sum-plays{grid-column:1/-1;text-align:left;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+    .ring{width:84px;height:84px}
+  }
+
+  /* ---------- layout ---------- */
+  .grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:18px;margin-top:18px;align-items:start}
+  @media (max-width:900px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:var(--shadow)}
+  .card + .card{margin-top:18px}
+  .card h2{font-size:16.5px;margin:0 0 4px}
+  .card .hint{color:var(--sub);font-size:13px;margin:0 0 16px;line-height:1.55}
+
+  /* presets */
+  .presets{display:flex;flex-wrap:wrap;gap:9px}
+  .chip{
+    min-height:40px;padding:8px 15px;border-radius:999px;border:1px solid var(--line);
+    background:var(--card2);color:var(--ink);font-size:14px;font-weight:600;
+    display:inline-flex;align-items:center;gap:7px;transition:border-color .15s,background .15s;
+  }
+  .chip .dot{width:8px;height:8px;border-radius:50%;background:var(--sub);flex:none}
+  .chip:hover{border-color:var(--pink)}
+  .chip.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  .chip.on .dot{background:var(--cyan-bright)}
+
+  /* form rows */
+  .field{margin-bottom:16px}
+  .field:last-child{margin-bottom:0}
+  .field>label,.field .flab{display:block;font-size:13.5px;font-weight:600;margin-bottom:8px}
+  .field .flab .w{color:var(--sub);font-weight:400;font-size:12px;margin-left:6px}
+  input[type=text],select{
+    width:100%;min-height:44px;padding:10px 13px;border-radius:12px;border:1px solid var(--line);
+    background:var(--card2);color:var(--ink);font-size:15px;font-family:inherit;
+  }
+  input[type=text]:focus,select:focus{outline:2px solid var(--pink);outline-offset:1px}
+  .seg{display:flex;flex-wrap:wrap;gap:8px}
+  .seg button{
+    min-height:40px;padding:8px 14px;border-radius:11px;border:1px solid var(--line);
+    background:var(--card2);color:var(--sub);font-size:14px;font-weight:600;
+  }
+  .seg button.on{background:var(--pink);border-color:var(--pink);color:#fff}
+  .seg button.on.cy{background:var(--cyan);border-color:var(--cyan);color:#06231f}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:560px){.two{grid-template-columns:1fr}}
+
+  /* sliders */
+  .metric{padding:13px 0;border-bottom:1px dashed var(--line)}
+  .metric:first-of-type{padding-top:2px}
+  .metric:last-of-type{border-bottom:none;padding-bottom:2px}
+  .metric .row{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+  .metric .name{font-size:14.5px;font-weight:600}
+  .metric .name .w{color:var(--sub);font-weight:400;font-size:12px;margin-left:6px}
+  .metric .val{font-size:17px;font-weight:800}
+  .metric .val small{font-size:12px;font-weight:600}
+  .metric .val.good{color:var(--green)} .metric .val.bad{color:var(--pink-ink)} .metric .val.mid{color:var(--gold)}
+  .metric .bench{font-size:12px;color:var(--sub);margin-top:2px}
+  input[type=range]{
+    -webkit-appearance:none;appearance:none;width:100%;height:36px;background:transparent;margin:0;cursor:pointer;
+  }
+  input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;
+    background:linear-gradient(90deg,var(--cyan) 0%,var(--pink) var(--fill,50%),var(--track) var(--fill,50%))}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;border-radius:50%;
+    background:#fff;border:2px solid var(--pink);margin-top:-9px;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+  input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:var(--track)}
+  input[type=range]::-moz-range-progress{height:6px;border-radius:3px;background:var(--pink)}
+  input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;background:#fff;border:2px solid var(--pink)}
+
+  /* run button */
+  .run{
+    width:100%;min-height:54px;border:none;border-radius:15px;margin-top:18px;
+    background:linear-gradient(90deg,#fe2c55,#ff5c3c);color:#fff;font-size:17px;font-weight:800;
+    letter-spacing:.04em;box-shadow:0 8px 22px rgba(254,44,85,.35);transition:transform .12s,opacity .15s;
+  }
+  .run:active{transform:scale(.985)}
+  .run:disabled{opacity:.55;cursor:wait}
+
+  /* phone mockup */
+  .stage{display:grid;grid-template-columns:230px 1fr;gap:20px;align-items:start}
+  @media (max-width:560px){.stage{grid-template-columns:1fr;justify-items:center}}
+  .phone{
+    width:230px;aspect-ratio:9/18.6;background:var(--phone);border-radius:34px;padding:9px;
+    box-shadow:0 18px 40px rgba(0,0,0,.35);flex:none;
+  }
+  .screen{position:relative;width:100%;height:100%;border-radius:27px;overflow:hidden;color:#fff;
+    background:linear-gradient(165deg,var(--g1,#3a2b5c),var(--g2,#fe2c55) 130%)}
+  .screen .tabs{position:absolute;top:14px;left:0;right:0;display:flex;justify-content:center;gap:18px;
+    font-size:13px;color:rgba(255,255,255,.65);font-weight:600}
+  .screen .tabs b{color:#fff;border-bottom:2.5px solid #fff;padding-bottom:3px}
+  .screen .scene{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:34px 52px 90px 18px}
+  .screen .scene .big-emoji{font-size:74px;line-height:1;filter:drop-shadow(0 10px 22px rgba(0,0,0,.35))}
+  .screen .meta{position:absolute;left:13px;right:64px;bottom:30px}
+  .screen .meta .author{font-weight:700;font-size:14.5px;margin-bottom:5px}
+  .screen .meta .title{font-size:13px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .screen .meta .music{font-size:11.5px;color:rgba(255,255,255,.85);margin-top:6px;white-space:nowrap;overflow:hidden}
+  .rail{position:absolute;right:9px;bottom:44px;display:flex;flex-direction:column;align-items:center;gap:15px}
+  .rail .item{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;font-weight:600}
+  .rail .avatar{width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,var(--cyan-bright),#fe2c55);
+    display:flex;align-items:center;justify-content:center;font-size:19px;border:2px solid #fff;position:relative}
+  .rail .avatar::after{content:"+";position:absolute;bottom:-8px;left:50%;transform:translateX(-50%);
+    width:17px;height:17px;border-radius:50%;background:#fe2c55;color:#fff;font-size:13px;line-height:16px;text-align:center}
+  .rail svg{width:32px;height:32px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.4))}
+  .disc{width:36px;height:36px;border-radius:50%;background:radial-gradient(circle,#444 0 26%,#111 27% 70%,#333 71%);
+    border:2px solid rgba(255,255,255,.5);animation:spin 4s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){.disc{animation:none}html{scroll-behavior:auto}}
+  .pbar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.25)}
+  .pbar i{display:block;height:100%;width:0;background:#fe2c55}
+  .plays-tag{position:absolute;top:46px;left:12px;background:rgba(0,0,0,.45);backdrop-filter:blur(4px);
+    padding:5px 10px;border-radius:999px;font-size:12px;font-weight:700}
+  .plays-tag b{color:var(--cyan-bright)}
+
+  /* pool ladder */
+  .ladder{display:flex;flex-direction:column;gap:7px}
+  .pool{
+    display:grid;grid-template-columns:28px 1fr auto;grid-template-areas:"lv nm st" "lv rg rg";
+    align-items:center;column-gap:10px;row-gap:1px;padding:9px 13px;border-radius:12px;
+    background:var(--card2);border:1px solid transparent;color:var(--sub);font-size:13.5px;
+    transition:all .35s ease;
+  }
+  .pool .lv{grid-area:lv;font-weight:800;font-size:12px}
+  .pool .nm{grid-area:nm;font-weight:600;color:var(--ink);white-space:nowrap}
+  .pool .rg{grid-area:rg;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px}
+  .pool .st{grid-area:st;text-align:right;font-size:12px;font-weight:700;white-space:nowrap}
+  .pool.pass{border-color:var(--cyan);color:var(--ink)}
+  .pool.pass .st{color:var(--cyan)}
+  .pool.now{background:linear-gradient(90deg,rgba(254,44,85,.14),rgba(37,244,238,.10));border-color:var(--pink);color:var(--ink)}
+  .pool.now .st{color:var(--pink-ink)}
+  .pool.fail{border-color:var(--pink);border-style:dashed}
+  .pool.fail .st{color:var(--pink-ink)}
+  .pool .bar{height:5px;border-radius:3px;background:var(--pink);flex:none;transition:width .5s ease}
+
+  /* breakdown bars */
+  .brow{display:grid;grid-template-columns:86px 1fr 44px;gap:10px;align-items:center;padding:6px 0;font-size:13.5px}
+  .brow .track{display:block;height:9px;border-radius:5px;background:var(--track);overflow:hidden;position:relative}
+  .brow .fill{display:block;height:100%;border-radius:5px;background:linear-gradient(90deg,var(--cyan),var(--pink));transition:width .45s ease}
+  .brow .sc{text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+  .brow .bench-tick{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--ink);opacity:.45}
+
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:16px}
+  @media (max-width:560px){.stats{grid-template-columns:repeat(2,1fr)}}
+  .stat{background:var(--card2);border-radius:13px;padding:12px;text-align:center}
+  .stat .v{font-size:19px;font-weight:800}
+  .stat .k{font-size:12px;color:var(--sub);margin-top:2px}
+
+  .log{
+    background:var(--phone);color:#d7f9f7;border-radius:14px;padding:14px 16px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.8px;line-height:1.85;
+    min-height:118px;white-space:pre-wrap;word-break:break-all;
+  }
+  .log .t{color:#8b8fa3}.log .ok{color:#3ecf8e}.log .warn{color:#f0b45a}.log .bad{color:#ff5c7d}.log .cy{color:#25f4ee}
+
+  .tips{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:11px}
+  .tips li{display:flex;gap:11px;font-size:14px;line-height:1.6}
+  .tips .n{flex:none;width:23px;height:23px;border-radius:50%;background:var(--pink);color:#fff;
+    font-size:12.5px;font-weight:800;display:flex;align-items:center;justify-content:center;margin-top:2px}
+  .tips b{color:var(--pink-ink)}
+
+  .curve{width:100%;height:auto;display:block}
+  .curve .axis{stroke:var(--line)} .curve text{fill:var(--sub);font-size:11px}
+
+  details.card summary{cursor:pointer;font-weight:700;font-size:15.5px;min-height:36px;display:flex;align-items:center}
+  details.card .body{color:var(--sub);font-size:14px;line-height:1.75;margin-top:8px}
+  details.card .body b{color:var(--ink)}
+  .formula{background:var(--card2);border-radius:12px;padding:13px 15px;font-family:ui-monospace,Menlo,monospace;
+    font-size:13px;line-height:1.8;color:var(--ink);white-space:normal;word-break:break-word}
+  .dilute-note{color:var(--sub);font-size:12.5px;margin:10px 2px 0;line-height:1.6}
+  .foot{color:var(--sub);font-size:12.5px;line-height:1.7;margin:22px 4px 0}
+
+  /* mobile sticky bar */
+  .stickybar{display:none}
+  @media (max-width:900px){
+    .stickybar{
+      display:flex;align-items:center;gap:12px;position:fixed;left:0;right:0;bottom:0;z-index:50;
+      background:var(--phone);color:#fff;padding:10px 14px;
+      padding-bottom:calc(10px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)));
+      box-shadow:0 -6px 24px rgba(0,0,0,.3);
+    }
+    .stickybar .s-score{font-size:22px;font-weight:800;line-height:1}
+    .stickybar .s-lab{font-size:11px;color:rgba(255,255,255,.6)}
+    .stickybar .s-plays{flex:1;min-width:0}
+    .stickybar .s-plays .v{font-weight:800;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .stickybar button{
+      min-height:46px;padding:0 20px;border:none;border-radius:12px;flex:none;
+      background:linear-gradient(90deg,#fe2c55,#ff5c3c);color:#fff;font-weight:800;font-size:15px;
+    }
+    .wrap{padding-bottom:110px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="intro">
+    <h1>你的视频能冲到<span class="hl">哪一级流量池</span>？</h1>
+    <p>调一调完播、点赞、转发这些数据，模拟抖音的冷启动测试与逐级晋级——看看它会在哪一池停下，又该先补哪块短板。</p>
+  </div>
+
+  <!-- summary -->
+  <section class="summary" aria-live="polite">
+    <svg class="ring" viewBox="0 0 104 104" role="img" aria-label="综合推流分">
+      <defs>
+        <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#25f4ee"/><stop offset="1" stop-color="#fe2c55"/>
+        </linearGradient>
+      </defs>
+      <circle class="bgc" cx="52" cy="52" r="45" fill="none" stroke-width="9"/>
+      <circle class="fgc" id="ringFg" cx="52" cy="52" r="45" fill="none" stroke-width="9"
+              stroke-linecap="round" stroke-dasharray="282.7" stroke-dashoffset="282.7"
+              transform="rotate(-90 52 52)"/>
+      <text x="52" y="50" text-anchor="middle" font-size="30" font-weight="800" id="ringScore">–</text>
+      <text x="52" y="70" text-anchor="middle" font-size="11" fill="rgba(255,255,255,.65)">综合推流分</text>
+    </svg>
+    <div class="sum-main">
+      <p class="verdict" id="verdict">–</p>
+      <p class="verdict-sub" id="verdictSub">–</p>
+    </div>
+    <div class="sum-plays">
+      <div>
+        <div class="lab">预计播放量</div>
+        <div class="big num" id="sumPlays">–</div>
+      </div>
+      <div class="range num" id="sumRange">–</div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <!-- ============ controls ============ -->
+    <div>
+      <section class="card">
+        <h2>先选一个剧本</h2>
+        <p class="hint">一键套用典型视频的数据画像，再慢慢微调。</p>
+        <div class="presets" id="presets"></div>
+      </section>
+
+      <section class="card">
+        <h2>这条视频</h2>
+        <p class="hint">标题和类目会影响右侧手机预览，以及各项数据的及格线。</p>
+        <div class="field">
+          <label for="vTitle">视频标题</label>
+          <input type="text" id="vTitle" maxlength="40" value="3分钟学会一道下饭菜，香到邻居来敲门" />
+        </div>
+        <div class="two">
+          <div class="field">
+            <label for="vCat">内容类目</label>
+            <select id="vCat">
+              <option value="general">综合 / 日常</option>
+              <option value="funny">搞笑段子</option>
+              <option value="food" selected>美食</option>
+              <option value="knowledge">知识干货</option>
+              <option value="beauty">美妆穿搭</option>
+              <option value="drama">剧情演绎</option>
+              <option value="game">游戏</option>
+            </select>
+          </div>
+          <div class="field">
+            <span class="flab">视频时长</span>
+            <div class="seg" id="vDur">
+              <button type="button" data-v="7">7秒</button>
+              <button type="button" data-v="15">15秒</button>
+              <button type="button" data-v="30" class="on">30秒</button>
+              <button type="button" data-v="60">1分钟</button>
+              <button type="button" data-v="180">3分钟</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>核心数据</h2>
+        <p class="hint">这些是冷启动流量池里系统最先看的信号。百分比旁的颜色表示与同类视频均值的对比：<span style="color:var(--green);font-weight:700">绿=高于均值</span>，<span style="color:var(--pink-ink);font-weight:700">红=低于均值</span>。</p>
+        <div id="metrics"></div>
+      </section>
+
+      <section class="card">
+        <h2>账号与发布</h2>
+        <p class="hint">账号权重、标签匹配和发布时间会放大或打折上面的数据表现。</p>
+        <div class="two">
+          <div class="field">
+            <label for="aFans">粉丝量</label>
+            <select id="aFans">
+              <option value="0">0 粉丝（新号）</option>
+              <option value="1000">1,000</option>
+              <option value="10000" selected>1 万</option>
+              <option value="100000">10 万</option>
+              <option value="1000000">100 万</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="aTime">发布时间</label>
+            <select id="aTime">
+              <option value="gold" selected>黄金时段 19:00–22:00</option>
+              <option value="noon">午间 12:00–14:00</option>
+              <option value="morning">早晨 7:00–9:00</option>
+              <option value="afternoon">下午 14:00–18:00</option>
+              <option value="night">深夜 1:00–5:00</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <span class="flab">账号垂直度 / 标签匹配<span class="w">内容与账号定位、话题标签越对口，初始人群越精准</span></span>
+          <div class="metric" style="border:none;padding:0">
+            <div class="row"><span class="name">匹配度</span><span class="val num" id="tagVal">70<small>%</small></span></div>
+            <input type="range" id="aTag" min="0" max="100" step="1" value="70" aria-label="账号垂直度与标签匹配" />
+          </div>
+        </div>
+        <div class="two">
+          <div class="field">
+            <span class="flab">原创程度</span>
+            <div class="seg" id="aOrig">
+              <button type="button" data-v="orig" class="on">原创</button>
+              <button type="button" data-v="remix">二创混剪</button>
+              <button type="button" data-v="copy">直接搬运</button>
+            </div>
+          </div>
+          <div class="field">
+            <span class="flab">内容风险</span>
+            <div class="seg" id="aRisk">
+              <button type="button" data-v="none" class="on cy">无风险</button>
+              <button type="button" data-v="ad">疑似引流营销</button>
+              <button type="button" data-v="bad">违规 / 敏感</button>
+            </div>
+          </div>
+        </div>
+        <button class="run" id="runBtn" type="button">▶ 开始推流模拟</button>
+      </section>
+    </div>
+
+    <!-- ============ results ============ -->
+    <div id="results">
+      <section class="card">
+        <h2>推流现场</h2>
+        <p class="hint">左边是它在推荐流里的样子，右边是逐级晋级的流量池。</p>
+        <div class="stage">
+          <div class="phone" aria-hidden="true">
+            <div class="screen" id="screen">
+              <div class="tabs"><span>关注</span><b>推荐</b><span>搜索</span></div>
+              <div class="plays-tag">▶ 播放 <b class="num" id="phPlays">0</b></div>
+              <div class="scene"><div class="big-emoji" id="phEmoji">🍳</div></div>
+              <div class="rail">
+                <div class="item"><div class="avatar">🦊</div></div>
+                <div class="item">
+                  <svg viewBox="0 0 24 24" fill="#fe2c55"><path d="M12 21s-7.5-4.9-10-9.3C.4 8.6 2.3 5 5.7 5c2 0 3.4 1.1 4.3 2.4h4C15 6.1 16.4 5 18.3 5c3.4 0 5.3 3.6 3.7 6.7C19.5 16.1 12 21 12 21z" transform="scale(.92) translate(1,0)"/></svg>
+                  <span class="num" id="phLike">0</span>
+                </div>
+                <div class="item">
+                  <svg viewBox="0 0 24 24" fill="#fff"><path d="M4 3h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-5 4V4a1 1 0 0 1 1-1z"/></svg>
+                  <span class="num" id="phComment">0</span>
+                </div>
+                <div class="item">
+                  <svg viewBox="0 0 24 24" fill="#fff"><path d="M13 3l8 7-8 7v-4C6 13 3.5 15.5 2 19c0-7 4-11 11-11.5V3z"/></svg>
+                  <span class="num" id="phShare">0</span>
+                </div>
+                <div class="disc"></div>
+              </div>
+              <div class="meta">
+                <div class="author">@你的账号</div>
+                <div class="title" id="phTitle"></div>
+                <div class="music">♪ 原创音乐 · 热门BGM</div>
+              </div>
+              <div class="pbar"><i id="phBar"></i></div>
+            </div>
+          </div>
+          <div class="ladder" id="ladder"></div>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="v num" id="stLike">–</div><div class="k">预计点赞</div></div>
+          <div class="stat"><div class="v num" id="stComment">–</div><div class="k">预计评论</div></div>
+          <div class="stat"><div class="v num" id="stShare">–</div><div class="k">预计转发</div></div>
+          <div class="stat"><div class="v num" id="stFollow">–</div><div class="k">预计涨粉</div></div>
+        </div>
+        <p class="dilute-note" id="diluteNote"></p>
+      </section>
+
+      <section class="card">
+        <h2>推流日志</h2>
+        <p class="hint">点「开始推流模拟」，看它一池一池往上冲（或在哪一池被拦下）。</p>
+        <div class="log" id="log"><span class="t">[待机]</span> 参数已就绪，点「开始推流模拟」发布这条视频。</div>
+      </section>
+
+      <section class="card">
+        <h2>数据拆解</h2>
+        <p class="hint">每项信号的得分（竖线 = 同类均值对应的 50 分及格线），以及把单项再提升 20% 时的杠杆大小。</p>
+        <div id="breakdown"></div>
+        <h2 style="margin-top:20px;font-size:14.5px">先补哪块最划算？</h2>
+        <div id="levers"></div>
+      </section>
+
+      <section class="card">
+        <h2>24 小时播放曲线</h2>
+        <p class="hint">逐级晋级带来的阶梯式增长；停在低池的视频曲线会很早走平。</p>
+        <svg class="curve" id="curve" viewBox="0 0 520 210" role="img" aria-label="24小时累计播放曲线"></svg>
+      </section>
+
+      <section class="card">
+        <h2>诊断建议</h2>
+        <p class="hint">按当前数据最拖后腿的地方排序。</p>
+        <ol class="tips" id="tips"></ol>
+      </section>
+    </div>
+  </div>
+
+  <details class="card" style="margin-top:18px">
+    <summary>这个模拟器背后的推流逻辑</summary>
+    <div class="body">
+      <p><b>三步走：</b>① 发布后先过机器+人工审核，搬运、违规、引流会在这一步被打折甚至限流；② 通过后进入 <b>200–500 播放的冷启动池</b>，系统把视频推给一小撮标签匹配的人，看完播、点赞、评论、转发等信号；③ 信号优于同类视频，就晋级到更大的流量池再测一轮，如此逐级放大——这就是常说的「流量池赛马」。停在哪一池，播放量基本就停在那个量级。</p>
+      <p><b>权重的大致直觉：</b>完播率和前3秒留存决定「值不值得看」，权重最高；转发、评论代表「值得传播和讨论」，是冲高池的关键；点赞是基础盘；收藏对干货类内容尤其重要；涨粉说明账号有长期价值。池子越大，人群越泛，各项比率通常会被稀释，所以本模拟在预计点赞/评论数时做了稀释修正。</p>
+      <div class="formula">综合分 = Σ(信号分 × 权重) × 账号权重 × 标签匹配 × 时段 × 原创度 × 风险系数<br>
+信号分 = 100 / (1 + e^(-1.6 · ln(实际值 / 同类均值)))</div>
+      <p>权重设定：完播率 30%、前3秒留存 20%、点赞率 15%、转发率 13%、评论率 12%、收藏率 6%、涨粉率 4%。晋级门槛约为综合分 35 / 45 / 55 / 65 / 75 / 85。</p>
+    </div>
+  </details>
+
+  <p class="foot">说明：这是基于公开运营原理（流量池、完播率、互动权重等）做的教学模拟，权重与门槛为经验估算，并非抖音官方算法或真实数据。真实推荐系统还会考虑用户兴趣建模、内容理解、实时反馈等成百上千个信号，结果请当作方向性参考。</p>
+</div>
+
+<div class="stickybar">
+  <div>
+    <div class="s-score num" id="sbScore">–</div>
+    <div class="s-lab">综合分</div>
+  </div>
+  <div class="s-plays">
+    <div class="v num" id="sbPlays">–</div>
+    <div class="s-lab" id="sbPool">–</div>
+  </div>
+  <button type="button" id="sbRun">开始推流</button>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var $ = function(id){ return document.getElementById(id); };
+  var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* ---------- model ---------- */
+  var METRICS = [
+    {key:"ret3",     name:"前3秒留存率", w:20, min:5,  max:95, step:1,   def:68,  bench:62,   unit:"%"},
+    {key:"complete", name:"完播率",     w:30, min:3,  max:92, step:1,   def:46,  bench:42,   unit:"%"},
+    {key:"like",     name:"点赞率",     w:15, min:0,  max:15, step:0.1, def:4.2, bench:3.5,  unit:"%"},
+    {key:"comment",  name:"评论率",     w:12, min:0,  max:5,  step:0.05,def:0.8, bench:0.7,  unit:"%"},
+    {key:"share",    name:"转发率",     w:13, min:0,  max:5,  step:0.05,def:0.7, bench:0.5,  unit:"%"},
+    {key:"collect",  name:"收藏率",     w:6,  min:0,  max:8,  step:0.1, def:1.6, bench:1.0,  unit:"%"},
+    {key:"follow",   name:"涨粉率",     w:4,  min:0,  max:3,  step:0.05,def:0.3, bench:0.25, unit:"%"}
+  ];
+  var DUR_BENCH = {7:68, 15:55, 30:42, 60:30, 180:18};
+  var DUR_FACTOR = {7:0.94, 15:1.0, 30:1.03, 60:1.05, 180:1.02};
+  var CAT = {
+    general:  {emoji:"🎬", g1:"#2b3a67", g2:"#fe2c55", mult:{}},
+    funny:    {emoji:"🤣", g1:"#5c2b8a", g2:"#ff8a3c", mult:{complete:1.1, like:1.2, comment:1.3, share:1.4, collect:0.5, follow:0.8}},
+    food:     {emoji:"🍳", g1:"#7a2b1e", g2:"#ff7a3c", mult:{like:1.1, share:1.2, collect:1.6}},
+    knowledge:{emoji:"📚", g1:"#14424d", g2:"#25c4ee", mult:{complete:0.85, comment:0.9, share:1.5, collect:2.2, follow:1.6}},
+    beauty:   {emoji:"💄", g1:"#6d1e4d", g2:"#fe2c8a", mult:{like:1.3, collect:1.4, follow:1.2}},
+    drama:    {emoji:"🎭", g1:"#23234d", g2:"#7a3cff", mult:{complete:1.15, comment:1.4, collect:0.6, follow:1.3}},
+    game:     {emoji:"🎮", g1:"#123524", g2:"#25ee9a", mult:{like:1.1, comment:1.5, complete:0.95}}
+  };
+  var TIME_F = {gold:1.08, noon:1.03, morning:1.0, afternoon:0.97, night:0.88};
+  var ORIG_F = {orig:1.0, remix:0.82, copy:0.45};
+  var RISK_F = {none:1.0, ad:0.7, bad:0.25};
+  var POOLS = [
+    {name:"冷启动池",   lo:200,     hi:500,     gate:0},
+    {name:"小范围测试池",lo:500,     hi:3000,    gate:35},
+    {name:"中级流量池", lo:3000,    hi:12000,   gate:45},
+    {name:"优质内容池", lo:12000,   hi:100000,  gate:55},
+    {name:"热门候选池", lo:100000,  hi:1000000, gate:65},
+    {name:"大热门池",   lo:1000000, hi:5000000, gate:75},
+    {name:"全站热门池", lo:5000000, hi:30000000,gate:85}
+  ];
+  var VERDICTS = [
+    ["冷启动没通过", "数据没跑赢同类视频，大概率停在初始池里自生自灭。先改开头和完播，再谈其他。"],
+    ["小范围测试中", "能走出冷启动，但信号不够强，冲到几千播放就容易熄火。"],
+    ["进入中级流量池", "已经跑赢大多数同类视频，互动再强一点就能摸到十万级。"],
+    ["优质内容，稳步放大", "系统愿意持续给量，这个量级通常能带来可观的涨粉和主页访问。"],
+    ["热门候选！", "进入热门候选池，接下来拼的是转发和评论的爆发力。"],
+    ["大热门级别", "百万级播放，评论区会成为第二战场，注意维护互动和账号承接。"],
+    ["全站热门 / 爆款", "信号全面碾压同类，这种数据有机会冲上热榜、被全站推荐。"]
+  ];
+
+  var state = {
+    title:"", cat:"food", dur:30, fans:10000, time:"gold", tag:70, orig:"orig", risk:"none",
+    m:{}
+  };
+  METRICS.forEach(function(m){ state.m[m.key] = m.def; });
+
+  var PRESETS = [
+    {name:"新手冷启动", dot:"#9a9cab", set:{cat:"general",dur:30,fans:0,time:"afternoon",tag:45,orig:"orig",risk:"none",
+      m:{ret3:48,complete:28,like:1.8,comment:0.25,share:0.15,collect:0.4,follow:0.08}}},
+    {name:"爆款潜力", dot:"#fe2c55", set:{cat:"funny",dur:15,fans:10000,time:"gold",tag:88,orig:"orig",risk:"none",
+      m:{ret3:86,complete:72,like:8.5,comment:2.2,share:2.4,collect:1.2,follow:0.9}}},
+    {name:"干货收藏型", dot:"#25c4ee", set:{cat:"knowledge",dur:60,fans:100000,time:"noon",tag:85,orig:"orig",risk:"none",
+      m:{ret3:72,complete:38,like:5.5,comment:1.1,share:1.6,collect:4.5,follow:0.8}}},
+    {name:"争议评论型", dot:"#f0b45a", set:{cat:"drama",dur:30,fans:10000,time:"gold",tag:75,orig:"orig",risk:"none",
+      m:{ret3:78,complete:55,like:3.2,comment:3.4,share:1.1,collect:0.5,follow:0.35}}},
+    {name:"随手拍日常", dot:"#3ecf8e", set:{cat:"general",dur:15,fans:1000,time:"morning",tag:60,orig:"orig",risk:"none",
+      m:{ret3:58,complete:44,like:2.6,comment:0.5,share:0.3,collect:0.6,follow:0.12}}},
+    {name:"搬运限流", dot:"#ff5c7d", set:{cat:"funny",dur:15,fans:10000,time:"gold",tag:70,orig:"copy",risk:"ad",
+      m:{ret3:80,complete:66,like:6.0,comment:1.4,share:1.2,collect:0.9,follow:0.2}}}
+  ];
+
+  /* ---------- helpers ---------- */
+  function fmt(n){
+    n = Math.round(n);
+    if(n >= 100000000) return (n/100000000).toFixed(2).replace(/\.?0+$/,"") + "亿";
+    if(n >= 10000) return (n/10000).toFixed(n>=1000000?0:1).replace(/\.0$/,"") + "万";
+    return n.toLocaleString("zh-CN");
+  }
+  function benchOf(m, st){
+    var b = (m.key === "complete") ? DUR_BENCH[st.dur] : m.bench;
+    var mult = (CAT[st.cat].mult[m.key]) || 1;
+    return b * mult;
+  }
+  function signalScore(v, b){
+    if(v <= 0) return 2;
+    return 100 / (1 + Math.exp(-1.6 * Math.log(v / b)));
+  }
+  function compute(st){
+    var parts = {}, base = 0;
+    METRICS.forEach(function(m){
+      var s = signalScore(st.m[m.key], benchOf(m, st));
+      parts[m.key] = s;
+      base += s * m.w / 100;
+    });
+    var fanF = st.fans >= 1000000 ? 1.14 : st.fans >= 100000 ? 1.09 : st.fans >= 10000 ? 1.05 : st.fans >= 1000 ? 1.02 : 1.0;
+    var tagF = 0.85 + 0.3 * (st.tag / 100);
+    var score = base * fanF * tagF * TIME_F[st.time] * ORIG_F[st.orig] * RISK_F[st.risk] * DUR_FACTOR[st.dur];
+    score = Math.max(2, Math.min(99, score));
+
+    var poolIdx = 0;
+    POOLS.forEach(function(p, i){ if(score >= p.gate) poolIdx = i; });
+    var pool = POOLS[poolIdx];
+    var nextGate = poolIdx < POOLS.length - 1 ? POOLS[poolIdx + 1].gate : 100;
+    var frac = Math.max(0, Math.min(1, (score - pool.gate) / Math.max(1, nextGate - pool.gate)));
+    var plays = Math.exp(Math.log(pool.lo) + frac * (Math.log(pool.hi) - Math.log(pool.lo)));
+    // 粉丝基础播放
+    var fanPlays = st.fans * 0.10 * Math.min(1.4, score / 60) * ORIG_F[st.orig] * RISK_F[st.risk];
+    plays += fanPlays;
+    var dilute = Math.max(0.55, 1 - 0.07 * poolIdx);
+    return {
+      score:score, parts:parts, poolIdx:poolIdx, plays:plays,
+      lo:plays * 0.72, hi:plays * 1.38,
+      like:plays * st.m.like / 100 * dilute,
+      comment:plays * st.m.comment / 100 * dilute,
+      share:plays * st.m.share / 100 * dilute,
+      follow:plays * st.m.follow / 100 * dilute,
+      dilute:dilute,
+      nextGate:nextGate
+    };
+  }
+
+  /* ---------- build controls ---------- */
+  var metricsEl = $("metrics"), sliders = {}, valEls = {}, benchEls = {};
+  METRICS.forEach(function(m){
+    var div = document.createElement("div");
+    div.className = "metric";
+    div.innerHTML =
+      '<div class="row"><span class="name">' + m.name + '<span class="w">权重 ' + m.w + '%</span></span>' +
+      '<span class="val num"></span></div>' +
+      '<input type="range" min="' + m.min + '" max="' + m.max + '" step="' + m.step + '" value="' + m.def + '" aria-label="' + m.name + '">' +
+      '<div class="bench"></div>';
+    metricsEl.appendChild(div);
+    var input = div.querySelector("input");
+    sliders[m.key] = input;
+    valEls[m.key] = div.querySelector(".val");
+    benchEls[m.key] = div.querySelector(".bench");
+    input.addEventListener("input", function(){
+      state.m[m.key] = parseFloat(input.value);
+      clearPreset();
+      render();
+    });
+  });
+
+  var presetsEl = $("presets"), presetBtns = [];
+  PRESETS.forEach(function(p, i){
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "chip";
+    b.innerHTML = '<span class="dot" style="background:' + p.dot + '"></span>' + p.name;
+    b.addEventListener("click", function(){ applyPreset(i); });
+    presetsEl.appendChild(b);
+    presetBtns.push(b);
+  });
+  function clearPreset(){ presetBtns.forEach(function(b){ b.classList.remove("on"); }); }
+
+  function seg(id, fn){
+    var el = $(id);
+    el.querySelectorAll("button").forEach(function(b){
+      b.addEventListener("click", function(){
+        el.querySelectorAll("button").forEach(function(x){ x.classList.remove("on"); });
+        b.classList.add("on");
+        fn(b.getAttribute("data-v"));
+        clearPreset();
+        render();
+      });
+    });
+    return function(v){
+      el.querySelectorAll("button").forEach(function(x){
+        x.classList.toggle("on", x.getAttribute("data-v") === String(v));
+      });
+    };
+  }
+  var setDur  = seg("vDur",  function(v){ state.dur = parseInt(v, 10); });
+  var setOrig = seg("aOrig", function(v){ state.orig = v; });
+  var setRisk = seg("aRisk", function(v){ state.risk = v; });
+
+  $("vTitle").addEventListener("input", function(e){ state.title = e.target.value; renderPhone(); });
+  $("vCat").addEventListener("change", function(e){ state.cat = e.target.value; clearPreset(); render(); });
+  $("aFans").addEventListener("change", function(e){ state.fans = parseInt(e.target.value, 10); clearPreset(); render(); });
+  $("aTime").addEventListener("change", function(e){ state.time = e.target.value; clearPreset(); render(); });
+  $("aTag").addEventListener("input", function(e){ state.tag = parseInt(e.target.value, 10); clearPreset(); render(); });
+
+  function applyPreset(i){
+    var s = PRESETS[i].set;
+    state.cat = s.cat; state.dur = s.dur; state.fans = s.fans; state.time = s.time;
+    state.tag = s.tag; state.orig = s.orig; state.risk = s.risk;
+    METRICS.forEach(function(m){ state.m[m.key] = s.m[m.key]; sliders[m.key].value = s.m[m.key]; });
+    $("vCat").value = s.cat; $("aFans").value = String(s.fans); $("aTime").value = s.time; $("aTag").value = s.tag;
+    setDur(s.dur); setOrig(s.orig); setRisk(s.risk);
+    clearPreset(); presetBtns[i].classList.add("on");
+    resetLog();
+    render();
+  }
+
+  /* ---------- ladder ---------- */
+  var ladderEl = $("ladder"), poolEls = [];
+  POOLS.slice().reverse().forEach(function(p){
+    var idx = POOLS.indexOf(p);
+    var div = document.createElement("div");
+    div.className = "pool";
+    div.innerHTML = '<span class="lv">L' + (idx + 1) + '</span><span class="nm">' + p.name + '</span>' +
+      '<span class="rg">' + fmt(p.lo) + '–' + fmt(p.hi) + '</span><span class="st"></span>';
+    ladderEl.appendChild(div);
+    poolEls[idx] = div;
+  });
+
+  /* ---------- render ---------- */
+  var current = null, animating = false;
+
+  function sliderFill(input){
+    var pct = (parseFloat(input.value) - parseFloat(input.min)) / (parseFloat(input.max) - parseFloat(input.min)) * 100;
+    input.style.setProperty("--fill", pct + "%");
+  }
+  function fmtRate(v){ return (Math.round(v * 100) / 100).toString(); }
+
+  function renderPhone(){
+    var c = CAT[state.cat];
+    $("screen").style.setProperty("--g1", c.g1);
+    $("screen").style.setProperty("--g2", c.g2);
+    $("phEmoji").textContent = c.emoji;
+    $("phTitle").textContent = state.title || $("vTitle").value || "（没写标题）";
+  }
+
+  function render(){
+    state.title = $("vTitle").value;
+    var r = compute(state);
+    current = r;
+
+    // sliders + values
+    METRICS.forEach(function(m){
+      var v = state.m[m.key], b = benchOf(m, state);
+      sliderFill(sliders[m.key]);
+      var cls = v >= b * 1.08 ? "good" : v <= b * 0.92 ? "bad" : "mid";
+      valEls[m.key].className = "val num " + cls;
+      valEls[m.key].innerHTML = fmtRate(v) + "<small>%</small>";
+      benchEls[m.key].textContent = "同类均值约 " + fmtRate(Math.round(b * 100) / 100) + "%" +
+        (v >= b ? " · 已跑赢 " + Math.round((v / b - 1) * 100) + "%" : " · 还差 " + Math.round((1 - v / b) * 100) + "%");
+    });
+    $("tagVal").innerHTML = state.tag + "<small>%</small>";
+    sliderFill($("aTag"));
+
+    // summary
+    var scoreR = Math.round(r.score);
+    $("ringScore").textContent = scoreR;
+    $("ringFg").style.strokeDashoffset = (282.7 * (1 - r.score / 100)).toFixed(1);
+    var verdict, sub;
+    if(state.risk === "bad"){
+      verdict = "触发限流，推不出去";
+      sub = "违规/敏感内容在审核阶段就会被拦截或大幅限流，数据再好也救不回来。先改内容本身。";
+    } else if(state.orig === "copy"){
+      verdict = "搬运被识别，流量打折";
+      sub = "系统识别到非原创后会压低推荐权重。" + VERDICTS[r.poolIdx][1];
+    } else {
+      verdict = VERDICTS[r.poolIdx][0];
+      sub = VERDICTS[r.poolIdx][1];
+    }
+    if(r.poolIdx < POOLS.length - 1 && state.risk !== "bad"){
+      sub += " 距下一级「" + POOLS[r.poolIdx + 1].name + "」还差 " +
+        Math.max(0, r.nextGate - r.score).toFixed(1) + " 分。";
+    }
+    $("verdict").textContent = verdict;
+    $("verdictSub").textContent = sub;
+    $("sumPlays").textContent = fmt(r.plays);
+    $("sumRange").textContent = "区间 " + fmt(r.lo) + " – " + fmt(r.hi) + " · 停在 L" + (r.poolIdx + 1) + " " + POOLS[r.poolIdx].name;
+    $("sbScore").textContent = scoreR;
+    $("sbPlays").textContent = "预计播放 " + fmt(r.plays);
+    $("sbPool").textContent = "L" + (r.poolIdx + 1) + " " + POOLS[r.poolIdx].name;
+
+    // ladder
+    POOLS.forEach(function(p, i){
+      var el = poolEls[i], st = el.querySelector(".st");
+      el.classList.remove("pass", "now", "fail");
+      if(i < r.poolIdx){ el.classList.add("pass"); st.textContent = "✓ 已晋级"; }
+      else if(i === r.poolIdx){ el.classList.add("now"); st.textContent = "● 停在这里"; }
+      else if(i === r.poolIdx + 1){ st.textContent = "门槛 " + p.gate + " 分"; }
+      else { st.textContent = "门槛 " + p.gate + " 分"; }
+    });
+
+    // stats + phone counters (static preview; animation overrides)
+    if(!animating){
+      $("stLike").textContent = fmt(r.like);
+      $("stComment").textContent = fmt(r.comment);
+      $("stShare").textContent = fmt(r.share);
+      $("stFollow").textContent = "+" + fmt(r.follow);
+      $("phPlays").textContent = fmt(r.plays);
+      $("phLike").textContent = fmt(r.like);
+      $("phComment").textContent = fmt(r.comment);
+      $("phShare").textContent = fmt(r.share);
+      $("phBar").style.width = "100%";
+    }
+    $("diluteNote").textContent = "预计互动量已做人群稀释折算：冲到 L" + (r.poolIdx + 1) +
+      " 后人群变泛，实际互动率约为冷启动池的 " + Math.round(r.dilute * 100) + "%，所以会低于「播放量 × 初始互动率」。";
+    renderPhone();
+    renderBreakdown(r);
+    renderCurve(r);
+    renderTips(r);
+  }
+
+  function renderBreakdown(r){
+    var html = "";
+    METRICS.forEach(function(m){
+      var s = r.parts[m.key];
+      html += '<div class="brow"><span>' + m.name + '</span>' +
+        '<span class="track"><span class="fill" style="width:' + s.toFixed(1) + '%"></span>' +
+        '<span class="bench-tick" style="left:50%"></span></span>' +
+        '<span class="sc">' + Math.round(s) + '</span></div>';
+    });
+    $("breakdown").innerHTML = html;
+
+    // lever analysis: +20% on each metric alone
+    var levers = METRICS.map(function(m){
+      var copy = JSON.parse(JSON.stringify(state));
+      copy.m[m.key] = Math.min(m.max, copy.m[m.key] * 1.2 + (copy.m[m.key] === 0 ? m.step * 4 : 0));
+      return {name:m.name, gain:compute(copy).score - r.score};
+    }).sort(function(a, b){ return b.gain - a.gain; }).slice(0, 4);
+    var maxGain = Math.max(0.1, levers[0].gain);
+    $("levers").innerHTML = levers.map(function(l){
+      return '<div class="brow"><span>' + l.name + ' +20%</span>' +
+        '<span class="track"><span class="fill" style="width:' + (l.gain / maxGain * 100).toFixed(1) + '%"></span></span>' +
+        '<span class="sc">+' + l.gain.toFixed(1) + '分</span></div>';
+    }).join("");
+  }
+
+  function renderCurve(r){
+    var W = 520, H = 210, padL = 8, padR = 14, padT = 18, padB = 28;
+    // cumulative growth: logistic with steps at pool promotions
+    var steps = r.poolIdx + 1;
+    var pts = [];
+    for(var i = 0; i <= 48; i++){
+      var t = i / 48; // 0..1 = 24h
+      var y = 0;
+      for(var s = 0; s < steps; s++){
+        var center = 0.06 + s * (0.72 / Math.max(1, steps));
+        var share = Math.pow(2.6, s);
+        y += share / (1 + Math.exp(-(t - center) * 22));
+      }
+      pts.push(y);
+    }
+    var maxY = pts[pts.length - 1];
+    var coords = pts.map(function(y, i){
+      var x = padL + (W - padL - padR) * i / 48;
+      var yy = H - padB - (H - padT - padB) * (y / maxY);
+      return [x, yy];
+    });
+    var line = coords.map(function(c, i){ return (i ? "L" : "M") + c[0].toFixed(1) + " " + c[1].toFixed(1); }).join(" ");
+    var area = line + " L" + (W - padR) + " " + (H - padB) + " L" + padL + " " + (H - padB) + " Z";
+    var end = coords[coords.length - 1];
+    $("curve").innerHTML =
+      '<defs><linearGradient id="cg" x1="0" y1="0" x2="1" y2="0">' +
+      '<stop offset="0" stop-color="#25c4ee"/><stop offset="1" stop-color="#fe2c55"/></linearGradient></defs>' +
+      '<line class="axis" x1="' + padL + '" y1="' + (H - padB) + '" x2="' + (W - padR) + '" y2="' + (H - padB) + '"/>' +
+      '<path d="' + area + '" fill="rgba(254,44,85,.13)"/>' +
+      '<path d="' + line + '" fill="none" stroke="url(#cg)" stroke-width="3" stroke-linecap="round"/>' +
+      '<circle cx="' + end[0] + '" cy="' + end[1] + '" r="5" fill="#fe2c55"/>' +
+      '<text x="' + (end[0] - 4) + '" y="' + (end[1] - 12) + '" text-anchor="end" font-weight="700" fill="#fe2c55">' + fmt(r.plays) + '</text>' +
+      '<text x="' + padL + '" y="' + (H - 8) + '">发布</text>' +
+      '<text x="' + (padL + (W - padL - padR) * 0.25) + '" y="' + (H - 8) + '" text-anchor="middle">6小时</text>' +
+      '<text x="' + (padL + (W - padL - padR) * 0.5) + '" y="' + (H - 8) + '" text-anchor="middle">12小时</text>' +
+      '<text x="' + (W - padR) + '" y="' + (H - 8) + '" text-anchor="end">24小时</text>';
+  }
+
+  var TIPS = {
+    ret3:"把最抓人的画面/结论放第一帧，开头直接抛悬念或冲突，别用「大家好我是…」开场。",
+    complete:"删掉中段注水、加快剪辑节奏，结尾埋一个回看点或反转，让人看完还想重播。",
+    like:"内容要有明确的情绪峰值或「说得太对了」的共鸣点，结尾可以自然地引导双击。",
+    comment:"在视频里留一个可讨论的问题或小争议，置顶一条自己的评论带节奏，并及时回复前排。",
+    share:"它是冲高池的关键：想想观众会把这条转给谁——实用清单、替朋友说出口的话、能@人的梗，都更容易被转发。",
+    collect:"给内容加上「以后用得上」的属性——步骤清单、参数表、避坑合集，并提醒观众先收藏。",
+    follow:"让观众知道关注你能持续看到什么，固定栏目名/系列感（如「第3集」）能明显提升关注转化。"
+  };
+  function renderTips(r){
+    var items = [];
+    if(state.risk === "bad") items.push("<b>先处理违规风险</b>：敏感词、夸大宣传、引流话术会让视频在审核阶段就被限流，其他优化都白搭。");
+    if(state.orig === "copy") items.push("<b>搬运是硬伤</b>：直接搬运会被系统识别并压权重。至少做深度二创——加解说、重剪辑、换视角，最好原创拍摄。");
+    else if(state.orig === "remix") items.push("<b>二创要够深</b>：只加滤镜和字幕不算二创，加入自己的观点、解说和结构重组，才能拿到接近原创的权重。");
+    if(state.tag < 55) items.push("<b>标签匹配太低</b>：标题、话题、封面文字要和账号定位一致，初始人群推得准，冷启动数据才好看。");
+    if(state.time === "night") items.push("<b>发布时间太冷</b>：深夜在线人数少，冷启动样本质量差。改到 19:00–22:00 或午间发布。");
+    var sorted = METRICS.slice().sort(function(a, b){ return r.parts[a.key] - r.parts[b.key]; });
+    sorted.forEach(function(m){
+      if(items.length >= 4) return;
+      var v = state.m[m.key], b = benchOf(m, state), lead;
+      if(v < b * 0.95) lead = "<b>" + m.name + "偏低</b>（低于同类均值 " + Math.round((1 - v / b) * 100) + "%）：";
+      else if(v <= b * 1.05) lead = "<b>" + m.name + "</b>只在同类均值附近，是相对最弱的一项：";
+      else lead = "<b>" + m.name + "</b>已高于同类均值，但仍是相对短板、还有提升空间：";
+      items.push(lead + TIPS[m.key]);
+    });
+    $("tips").innerHTML = items.slice(0, 4).map(function(t, i){
+      return '<li><span class="n">' + (i + 1) + '</span><span>' + t + '</span></li>';
+    }).join("");
+  }
+
+  /* ---------- simulation animation ---------- */
+  var logEl = $("log"), timers = [];
+  function resetLog(){
+    timers.forEach(clearTimeout); timers = [];
+    animating = false;
+    $("runBtn").disabled = false;
+    $("runBtn").textContent = "▶ 开始推流模拟";
+    logEl.innerHTML = '<span class="t">[待机]</span> 参数已就绪，点「开始推流模拟」发布这条视频。';
+  }
+  function logLine(html){
+    if(logEl.dataset.started !== "1"){ logEl.innerHTML = ""; logEl.dataset.started = "1"; }
+    logEl.innerHTML += html + "\n";
+  }
+  function countUp(el, target, dur, prefix){
+    var start = performance.now();
+    function frame(now){
+      var t = Math.min(1, (now - start) / dur);
+      var eased = 1 - Math.pow(1 - t, 3);
+      el.textContent = (prefix || "") + fmt(target * eased);
+      if(t < 1 && animating) requestAnimationFrame(frame);
+      else el.textContent = (prefix || "") + fmt(target);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function runSim(scroll){
+    if(animating) return;
+    var r = current || compute(state);
+    if(scroll) $("results").scrollIntoView({behavior: reduceMotion ? "auto" : "smooth", block:"start"});
+    animating = true;
+    $("runBtn").disabled = true;
+    $("runBtn").textContent = "推流中…";
+    logEl.dataset.started = "";
+    logEl.innerHTML = "";
+    // reset ladder visuals
+    POOLS.forEach(function(p, i){
+      poolEls[i].classList.remove("pass", "now", "fail");
+      poolEls[i].querySelector(".st").textContent = i === 0 ? "…" : "门槛 " + p.gate + " 分";
+    });
+    $("phBar").style.transition = "none"; $("phBar").style.width = "0";
+    void $("phBar").offsetWidth;
+
+    var stepMs = reduceMotion ? 60 : 620;
+    var lines = [];
+    lines.push({t:0, fn:function(){
+      logLine('<span class="t">[00:00]</span> 视频发布，机器审核中…');
+      $("phBar").style.transition = "width " + (stepMs * (r.poolIdx + 3)) + "ms linear";
+      $("phBar").style.width = "100%";
+    }});
+    lines.push({t:1, fn:function(){
+      if(state.risk === "bad"){
+        logLine('<span class="t">[00:02]</span> <span class="bad">审核命中风险：疑似违规/敏感，推荐权重被大幅压低</span>');
+      } else if(state.orig === "copy"){
+        logLine('<span class="t">[00:02]</span> <span class="warn">审核通过，但识别为非原创内容，权重打折</span>');
+      } else if(state.risk === "ad"){
+        logLine('<span class="t">[00:02]</span> <span class="warn">审核通过，检测到疑似引流营销信号，权重下调</span>');
+      } else {
+        logLine('<span class="t">[00:02]</span> <span class="ok">审核通过</span>，标签识别完成，进入冷启动池');
+      }
+    }});
+    for(var i = 0; i <= r.poolIdx; i++){
+      (function(idx){
+        lines.push({t:2 + idx, fn:function(){
+          var p = POOLS[idx];
+          poolEls[idx].classList.add(idx === r.poolIdx ? "now" : "pass");
+          poolEls[idx].querySelector(".st").textContent = idx === r.poolIdx ? "● 停在这里" : "✓ 已晋级";
+          var poolPlays = Math.min(r.plays, p.hi);
+          logLine('<span class="t">[' + String(idx * 2 + 1).padStart(2, "0") + ':00]</span> L' + (idx + 1) + " " + p.name +
+            "：播放冲到 <span class=\"cy\">" + fmt(poolPlays) + "</span>" +
+            (idx < r.poolIdx ? '，数据跑赢同类 <span class="ok">→ 晋级</span>' : ""));
+          var ratio = Math.min(1, poolPlays / r.plays);
+          countUp($("phPlays"), r.plays * ratio, stepMs);
+          countUp($("phLike"), r.like * ratio, stepMs);
+          countUp($("phComment"), r.comment * ratio, stepMs);
+          countUp($("phShare"), r.share * ratio, stepMs);
+        }});
+      })(i);
+    }
+    lines.push({t:2 + r.poolIdx + 1, fn:function(){
+      if(r.poolIdx < POOLS.length - 1){
+        var np = POOLS[r.poolIdx + 1];
+        poolEls[r.poolIdx + 1].classList.add("fail");
+        poolEls[r.poolIdx + 1].querySelector(".st").textContent = "✕ 未达标";
+        logLine('<span class="t">[复盘]</span> 冲击 L' + (r.poolIdx + 2) + " " + np.name + " 需要 " + np.gate +
+          " 分，当前 " + r.score.toFixed(1) + ' 分 <span class="warn">→ 停在 L' + (r.poolIdx + 1) + "</span>");
+      } else {
+        logLine('<span class="t">[复盘]</span> <span class="ok">已进入全站热门池</span>，开始冲击热榜与站外传播');
+      }
+      logLine('<span class="t">[结算]</span> 预计播放 <span class="cy">' + fmt(r.plays) + "</span> · 点赞 " + fmt(r.like) +
+        " · 评论 " + fmt(r.comment) + " · 转发 " + fmt(r.share) + " · 涨粉 +" + fmt(r.follow));
+      countUp($("phPlays"), r.plays, stepMs);
+      countUp($("phLike"), r.like, stepMs);
+      countUp($("phComment"), r.comment, stepMs);
+      countUp($("phShare"), r.share, stepMs);
+      animating = false;
+      $("runBtn").disabled = false;
+      $("runBtn").textContent = "▶ 再模拟一次";
+      render();
+    }});
+    lines.forEach(function(l){
+      timers.push(setTimeout(l.fn, l.t * stepMs));
+    });
+  }
+  $("runBtn").addEventListener("click", function(){ runSim(false); });
+  $("sbRun").addEventListener("click", function(){ runSim(true); });
+
+  render();
+})();
+</script>
+</body>
+</html>
